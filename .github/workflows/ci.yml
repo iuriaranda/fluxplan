@@ -25,6 +25,9 @@ jobs:
       - run: go vet ./...
       - run: go test -race -count=1 ./...
       - run: bash scripts/release-build_test.sh
+      - run: bash scripts/check-tag-on-main_test.sh
+      - run: bash scripts/release-publish_test.sh
+      - run: bash scripts/verify-checksums_test.sh
       - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.15.0
