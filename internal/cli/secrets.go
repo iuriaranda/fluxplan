@@ -8,9 +8,17 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 )
+
+var maxBaseBytes int64 = 512 << 20
+var maxBaseFiles = 100_000
+
+var errBaseTooLarge = errors.New("base archive exceeds copy limits")
 
 type secretIdentity struct {
 	Namespace, Name string
@@ -107,7 +115,15 @@ func renderSecretChanges(binary, path, base string, restrictEgress bool, env []s
 	if err != nil {
 		return nil, err
 	}
-	defer cleanup()
+	cleanup = sync.OnceFunc(cleanup)
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	stop := watchBaseCopy(signals, cleanup, os.Exit)
+	defer func() {
+		cleanup()
+		signal.Stop(signals)
+		stop()
+	}()
 	head, err := listSecrets(binary, path, restrictEgress, env)
 	if err != nil {
 		return nil, err
@@ -178,13 +194,21 @@ func extractSecretBase(path, base string, env []string) (string, func(), error) 
 			return "", nil, failure
 		}
 	}
-	dir, err := os.MkdirTemp(tempRoot, "fluxplan-base-")
+	sweepBaseCopies(tempRoot)
+	dir, err := os.MkdirTemp(tempRoot, baseCopyPrefix)
 	if err != nil {
 		return "", nil, failure
 	}
 	cleanup := func() { _ = os.RemoveAll(dir) }
-	if err := unpackSecretBase(git(root, "archive", "--format=tar", base), dir); err != nil {
+	if err := os.Chmod(dir, 0o700); err != nil {
 		cleanup()
+		return "", nil, failure
+	}
+	if err := unpackSecretBase(archiveCommand(root, base, env), dir); err != nil {
+		cleanup()
+		if errors.Is(err, errBaseTooLarge) {
+			return "", nil, &secretListError{"the base revision is too large to copy"}
+		}
 		return "", nil, failure
 	}
 	// flate resolves Flux paths from the git root, which an archive lacks.
@@ -213,6 +237,8 @@ func unpackSecretBase(cmd *exec.Cmd, dir string) error {
 }
 
 func extractSecretArchive(archive *tar.Reader, dir string) error {
+	var files int
+	var copied int64
 	for {
 		entry, err := archive.Next()
 		if errors.Is(err, io.EOF) {
@@ -220,6 +246,10 @@ func extractSecretArchive(archive *tar.Reader, dir string) error {
 		}
 		if err != nil {
 			return err
+		}
+		files++
+		if files > maxBaseFiles {
+			return errBaseTooLarge
 		}
 		if !filepath.IsLocal(entry.Name) {
 			return errors.New("invalid archive path")
@@ -229,6 +259,10 @@ func extractSecretArchive(archive *tar.Reader, dir string) error {
 		case tar.TypeDir:
 			err = os.MkdirAll(path, 0o755)
 		case tar.TypeReg:
+			if entry.Size > maxBaseBytes-copied {
+				return errBaseTooLarge
+			}
+			copied += entry.Size
 			err = writeBaseFile(path, archive)
 		}
 		if err != nil {
@@ -251,4 +285,10 @@ func writeBaseFile(path string, body io.Reader) error {
 
 func isSecretRow(row change) bool {
 	return row.Kind == "Secret" && row.APIVersion == "v1" && len(row.Edits) == 0 && row.manifest == nil
+}
+
+func archiveCommand(root, base string, env []string) *exec.Cmd {
+	cmd := exec.Command("git", "-C", root, "archive", "--format=tar", "--end-of-options", base)
+	cmd.Env = flateEnv(env)
+	return cmd
 }

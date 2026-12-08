@@ -146,6 +146,7 @@ func checkRender(binary, path string, restrictEgress bool, env []string, stderr 
 		}
 		rows, err := renderSecretChanges(binary, path, result.Base, restrictEgress, env)
 		if err != nil {
+			result.Status = "partial"
 			result.SecretWarning = "Secrets could not be listed: " + err.Error() + "."
 		} else {
 			result.Changes = append(result.Changes, rows...)
