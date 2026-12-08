@@ -18,8 +18,7 @@ The same command runs manually and prints the same report.
 ```mermaid
 flowchart LR
   PR[GitOps checkout<br/>PR merge commit] --> FP[fluxplan]
-  FLUX[flux binary] -->|build| FP
-  FLATE[flate binary] -->|build hr / test / diff| FP
+  FLATE[flate binary] -->|build / test / diff| FP
   K8S[(Live cluster<br/>read + dry-run)] -.->|live mode only| FP
   FP --> C[comment.md<br/>posted comment]
   FP --> F[report-full.md<br/>full report artifact]
@@ -27,7 +26,7 @@ flowchart LR
   C --> S[Caller workflow<br/>sticky comment]
 ```
 
-Trust boundaries: the GitOps checkout is pull request content and is untrusted. The live cluster is reached with the caller's kubeconfig. The image bundles third-party binaries (flux, flate).
+Trust boundaries: the GitOps checkout is pull request content and is untrusted. The live cluster is reached with the caller's kubeconfig. The image bundles a third-party binary (flate).
 
 ## User Stories
 
@@ -36,7 +35,7 @@ Trust boundaries: the GitOps checkout is pull request content and is untrusted. 
 3. As a reviewer, I want to see whether the changed workloads fit on the cluster per node, including storage, so that a merge does not leave pods pending.
 4. As a maintainer of a repo without cluster access from CI (kubeboat), I want validation and a rendered diff against the base branch, with the live sections clearly marked as skipped, so that offline repos get the same report shape.
 5. As a developer, I want to run fluxplan locally with my own kubeconfig and get the same report as CI, so that I can check a change before pushing.
-6. As a maintainer, I want the tool and its bundled flux and flate versions pinned and verifiable, so that CI runs a known set of binaries.
+6. As a maintainer, I want the tool and its bundled flate version pinned and verifiable, so that CI runs a known set of binaries.
 
 ## Implementation Decisions
 
@@ -46,14 +45,19 @@ Each decision below was made by Iuri on 2026-12-08 unless marked "default".
 
 - **New tool, new repo.** fluxplan is built from scratch in iuriaranda/fluxplan (public, MIT). The flux-ci-actions approach is dropped: iuriaranda/flux-ci-actions#1, iuriaranda/homelab#191 and iuriaranda/kubeboat#157 are closed. The branch of flux-ci-actions#1 (head `b4c5b68`) is the reference implementation for behaviour and comment layout.
 - **Parity.** The report keeps the same content and layout as the reference comments. Byte-identical output is not required.
-- **Consumers.** homelab first (live mode), then kubeboat (offline mode, Kubernetes 1.29.4).
+- **Consumers.** homelab first (live mode), then kubeboat (offline mode, Kubernetes 1.29.4). The homelab workflow fails its job when `live-status` is `fallback` (SR-9, D2e, Iuri 2026-12-08).
 - **Out of scope: write-denied probe.** The reference `assert-write-denied` probe is not part of fluxplan.
 
 ### Rendering and engines
 
-- **flux and flate are external binaries used for rendering and offline checks.** fluxplan shells out to `flux` for the recursive offline Kustomization build (`flux build kustomization --recursive --local-sources --dry-run`) and to `flate` for HelmRelease rendering (`flate build hr`), the offline render test (`flate test`) and the offline rendered diff against the base branch (`flate diff -o json`). The flux build and diff internals live under `internal/` and cannot be imported. flate is AGPL-3.0, so it must not be linked into the MIT code.
-- **The live diff is computed by fluxplan, natively.** There is one live-diff engine: fluxplan sends the rendered desired objects to the cluster as a client-go server-side dry-run apply and compares the returned object with the live object. fluxplan does not call `flux diff`. Deletions come from the Flux Kustomization inventory and the HelmRelease inventory, as in the reference.
-- **Renderer egress and environment (SR-3, Iuri 2026-12-08).** In CI, fluxplan passes `--restrict-egress` to flate, which blocks fetches to private, loopback, link-local and metadata addresses. flate's guard does not cover SSH git or a configured HTTP proxy. flux has no equivalent flag, so fluxplan compares the source URLs and kustomize remote bases in the pull request with the base branch and warns on new or changed remote sources. fluxplan runs flux and flate with a scrubbed environment that does not pass tokens through (for example `GITHUB_TOKEN` and the Actions runtime token).
+- **flate is the only external renderer binary (D1, Iuri 2026-12-08).** fluxplan shells out to `flate` for all rendering and offline checks: `flate build` for Kustomizations and HelmReleases (`flate build hr` for a single HelmRelease), `flate test` for the offline render test, and `flate diff -o json` for the offline rendered diff against the base branch. flate renders Flux Kustomizations, HelmReleases and ResourceSets. The flux CLI is not used. flate is AGPL-3.0, so it must not be linked into the MIT code: it runs as a separate process.
+- **Renderer decision (D1).** Iuri decided flate only, provided a side-by-side render on kubeboat matched, as it did on homelab. Both renders were run locally on 2026-12-08 (flux 2.10.1 `build kustomization --recursive --local-sources --dry-run` against flate 0.8.2 `build`):
+  - **homelab** (`b7cde8f`): flux 130 objects, flate 240. Every non-Secret, non-CRD object flux rendered was in flate's output (0 missing). The other 127 are HelmRelease output. Secrets and CRDs were missing only because of flate's default skip list.
+  - **kubeboat** (`b87e2f6`, Kubernetes 1.29.4): flux 95 objects, flate 172 with `--skip-kinds=` empty. 0 objects only in flux, apart from an empty document in flux's output. The 95 shared objects have identical content, excluding Secret data. The 77 extra objects are HelmRelease output (73 labelled by the helm-controller, 4 more are cert-manager Helm hooks).
+  - **Input requirement.** Without help, flate exits 1 on kubeboat: `Secret flux-system/cluster-config not found`, and the `components` Kustomization is blocked, because that Secret is SOPS-encrypted and flate treats SOPS-encrypted keys as missing (flate `README.md:71`). With a supplied placeholder Secret (`--supply`), the render matches. fluxplan therefore generates placeholder inputs (below). Objects built from a placeholder carry the value `placeholder` and the report says so.
+- **Placeholder inputs (default, new).** When flate reports that a `postBuild.substituteFrom` Secret or ConfigMap is not found, and a document with that name exists in the tree (for example a SOPS Secret), fluxplan writes a temporary `--supply` file outside the tree with the same keys and the value `placeholder`. If no such document exists, the missing input is a render error. The report lists each placeholder reference.
+- **The live diff is computed by fluxplan, natively.** There is one live-diff engine: fluxplan sends the rendered desired objects to the cluster as a client-go server-side dry-run apply and compares the returned object with the live object. fluxplan does not use `flux diff`. Deletions come from the Flux Kustomization inventory and the HelmRelease inventory, as in the reference.
+- **Renderer egress and environment (SR-3, Iuri 2026-12-08).** In CI, fluxplan passes `--restrict-egress` to flate, which blocks fetches to private, loopback, link-local and metadata addresses. flate's guard does not cover SSH git or a configured HTTP proxy. fluxplan runs flate with a scrubbed environment that does not pass tokens through (for example `GITHUB_TOKEN` and the Actions runtime token). With flux gone, no other renderer needs a source-URL comparison. Remaining risk: a pull request can still name a public or SSH source that flate fetches.
 - **kubeconform is imported as a Go library** (`github.com/yannh/kubeconform/pkg/validator`, Apache-2.0), not run as a binary. Its maintainers describe the library API as not yet stable, so the version is pinned and upgrades are checked by tests.
 - **Everything else is native Go.** All other bash, Python, kubectl and yq logic from the reference is rewritten in Go: YAML handling, sanitizing, redaction, per-resource diffs, comment rendering, capacity and rollout analysis, and cluster access through client-go.
 - **Live diff uses server-side dry-run, with the apply semantics of the owning controller:**
@@ -62,9 +66,16 @@ Each decision below was made by Iuri on 2026-12-08 unless marked "default".
   - **HelmRelease-owned objects, client-side apply.** Existing releases keep client-side apply while `spec.upgrade.serverSideApply` is `auto` (the default) and the release was installed with client-side apply. Helm records the method in its release storage, which is kept in Secrets that the CI identity cannot read. fluxplan therefore infers the method from the live object's `metadata.managedFields`: an `Apply` entry for manager `helm-controller` means server-side apply, and an `Update` entry means client-side apply. Client-side apply uses Helm's three-way merge against the previous release manifest, which is also in that Secret. fluxplan cannot reproduce it, so for client-side-apply releases, and when the method cannot be determined, fluxplan compares the desired and live objects directly and marks the live diff of that HelmRelease as **approximate**: a field that the chart removed may still be live and show as changed or unchanged instead of removed. None of the six HelmReleases in homelab sets `serverSideApply`, so existing homelab releases are likely on client-side apply. **Decision (Iuri, 2026-12-08):** accept the approximate live diff for client-side-apply HelmReleases. The report marks it clearly as approximate, next to that HelmRelease.
   - The returned object is what the apiserver would store, so defaults are on both sides of the diff. The CI identity needs only read and dry-run rights, protected by the caller's dry-run-only admission policy.
 - **One dry-run-only client wrapper (SR-2, Iuri 2026-12-08).** Every request fluxplan sends to the cluster goes through one client wrapper. It allows only get, list and apply with `dryRun=All`. A unit test asserts that no request without dry-run is ever issued. The docs state that callers keep the dry-run-only admission policy, and that they can check it out of band. The write-denied probe stays out of scope.
-- **Render sandbox against file escapes (SR-1, Iuri 2026-12-08).** Before calling flux, fluxplan copies the checkout into a temporary sandbox and rejects the run as a render error if any kustomization in the tree references a path outside the repository root, if a symlink resolves outside it, or if any source uses a local path outside the root. The base-branch tree used for the offline diff gets the same check. flate already refuses paths that escape the tree. Tests use canary files outside the sandbox for each escape form: relative `../` paths, symlinks and generator env files. Copying alone is not a control, because relative paths can climb to `/`.
+- **Render sandbox against file escapes (SR-1, SR-8, D2b, Iuri 2026-12-08).** flate refuses file references that leave the tree ("path escapes tree", flate `internal/engine/tree/tree.go:18`). A canary run on 2026-12-08 showed flate 0.8.2 blocks relative `../` resources, a symlink to an outside file, generator `envs` and `files`, `patches[].path`, `replacements[].path` and a component that references outside files, with no content leaked. fluxplan still adds its own check as a second layer, because the escape rules belong to a third-party binary. Before calling flate, fluxplan copies the checkout into a temporary sandbox and rejects the run as a render error if any kustomization or component in the tree references a path outside the repository root, if a symlink resolves outside it, or if any source uses a local path outside the root. The base-branch tree used for the offline diff gets the same check. Copying alone is not a control, because relative paths can climb to `/`.
+  - **Fields checked.** The check parses every `kustomization.yaml` and `Component` file in the tree and inspects every field that names a file or directory: `resources`, `components`, `bases`, `crds`, `configurations`, `generators`, `transformers`, `validators`, `patches[].path`, `patchesStrategicMerge` (path entries), `patchesJson6902[].path`, `replacements[].path`, `configMapGenerator[]` and `secretGenerator[]` `files`, `envs` and `env`, `openapi.path`, `helmCharts[]` `valuesFile` and `additionalValuesFiles`, `helmGlobals` `chartHome` and `configHome`, and `helmChartInflationGenerator[]` `chartHome`, `helmHome` and `values`. It resolves symlinks before comparing paths.
+  - **Unknown fields are rejected.** A field the check does not classify as either a file reference or a known non-file field makes the run fail instead of being ignored. A unit test enumerates the fields of the pinned kustomize `Kustomization` type (`api/types/kustomization.go`) and fails when an upgrade adds a field that is not classified.
+  - **Tests.** One canary test per field and one for symlinks, using canary files outside the sandbox.
 - **Secret, RBAC and admission policy objects are dropped** before any cluster call, as in the reference. RBAC and admission policy objects are also left out of the report, apart from a count. Secrets are listed by name and action only, as below. The reference CI role cannot dry-run them, and it grants no access to core Secrets.
-- **Secrets are listed by name and action only (O5, Iuri 2026-12-08).** A Secret in the rendered output still appears in the summary table by kind, namespace and name, with its owning Flux object and an action. The action is `created` or `deleted` when the Secret is new in the rendered head or gone from it (or gone from the Flux inventory). For a Secret present on both sides, fluxplan compares the rendered Secret documents from the base and the head offline render. If they differ, the action is `changed`. If the renderers leave out Secret content (flate treats SOPS-encrypted keys as missing inputs), the action is "present, content not compared". No Secret data or keys are shown, and no per-Secret diff is shown. Secret objects are still dropped before any cluster call.
+- **Secrets are listed by name and action only (O5, D2a, Iuri 2026-12-08).** fluxplan runs flate with `--skip-kinds=CustomResourceDefinition`, which overrides flate's default skip list (`Secret,CustomResourceDefinition`), so Secrets are rendered. Secrets are compared from the flate render of the base and the head. flate keeps plain Secret values as written and keeps SOPS values as `ENC[...]` ciphertext. A Secret in the rendered output appears in the summary table by kind, namespace and name, with its owning Flux object and an action.
+  - **Reduced at once.** Right after fluxplan reads flate's output, and before any diff, logging, JSON or caching step, every Secret is reduced to a record: kind, namespace, name, owner and a hash. The hash is an HMAC-SHA-256 over the canonical `data`, `stringData` and `type`, keyed with a per-run random key. It lives in memory only and is never written to the comment, the full report, the JSON, logs or artifacts, so it cannot be brute-forced offline. flate's output is read from a pipe, not from a file. The flate cache directory is outside the workspace and artifact paths and is never uploaded.
+  - **Action.** `created` or `deleted` when the Secret is new in the rendered head or gone from it (or gone from the Flux inventory). `changed` when the hashes differ between base and head. `unchanged` otherwise (not listed).
+  - **SOPS limit.** A SOPS re-encryption changes the ciphertext even when the plaintext is the same, so it is reported as `changed`. A changed plaintext behind unchanged ciphertext cannot happen.
+  - **No data shown.** No Secret data, keys or per-Secret diff are shown. Secret objects are still dropped before any cluster call.
 
 ### Modes
 
@@ -78,10 +89,11 @@ Each decision below was made by Iuri on 2026-12-08 unless marked "default".
   - **Cluster unreachable** (network, timeout, DNS): fallback to offline.
   - **Cluster reached but the live read is forbidden** (RBAC): this is a configuration error of the CI identity, not an outage. It is reported as a failure of the live sections, with the generic message plus `rbac-hint`, and is not silently turned into an offline report. It still follows the failure policy, so it does not change the exit code unless validation or rendering failed.
   An attacker who can make the cluster unreachable, for example by breaking the tailnet path, can suppress the live sections. They cannot change the offline result, and the warning shows the downgrade.
+- **Caller guidance (SR-9, D2e, Iuri 2026-12-08).** The homelab workflow fails its job when `live-status` is `fallback`, so a broken cluster path cannot produce a green but incomplete check. kubeboat runs offline (`live-status` is `offline`), so it never falls back. Other callers choose for themselves. The docs record this guidance.
 
 ### Validation
 
-- **What is validated:** the manifests as rendered by the Flux and Helm renderers, against Kubernetes schemas and CRD schemas.
+- **What is validated:** the manifests as rendered by flate (Kustomizations and Helm charts), against Kubernetes schemas and CRD schemas.
 - **CRD schemas come from the cluster in live mode.** fluxplan lists the cluster's CustomResourceDefinitions (client-go) and converts each version's OpenAPI v3 schema to JSON Schema for kubeconform.
 - **Offline mode uses a pinned schema catalog** (Kubernetes schemas for the configured Kubernetes version, plus a CRD catalog), pinned by commit and managed by Renovate.
 - **Missing schemas** are ignored, as in the reference default, and counted in the report.
@@ -89,15 +101,15 @@ Each decision below was made by Iuri on 2026-12-08 unless marked "default".
 ### Report and comment
 
 - **One report, two files.** fluxplan writes the posted comment (`comment.md`) and the full report (`report-full.md`). The full report is uploaded by the caller as a workflow artifact.
-- **Size.** The summary and findings always fit inside GitHub's comment size limit (65,536 characters). Per-resource diffs are truncated first, with a link to the full report artifact.
+- **Size (D2c, Iuri 2026-12-08).** The summary and findings always fit inside GitHub's comment limit. GitHub rejects comment bodies over 65,536 characters (API error text; GitHub documents no first-party number, and it is not confirmed whether the limit counts characters or bytes). fluxplan therefore counts UTF-8 bytes and keeps the comment body under a safety budget of 60,000 bytes (default). Per-resource diffs are truncated first, with a link to the full report artifact.
 - **Layout (default).** The at-a-glance summary table comes first: every affected resource with action (created, changed, deleted), kind, namespace/name and owning Flux object (Kustomization or HelmRelease). Per-resource drill-down follows in collapsible `<details>` sections.
 - **Phone-readable (default).** Short lines, no wide code blocks, no Mermaid.
 - **Failed render.** If validation or rendering fails, the comment says so at the top, with the reason and a link to the logs. This replaces the caller-side "Render failed" fallback in the closed kubeboat PR.
 - **Fallback warning placement.** When the live check falls back to offline, the fallback warning is the first thing in the comment, above the summary table.
 - **Untrusted text is escaped (SR-4, Iuri 2026-12-08).** fluxplan escapes Markdown and HTML control characters in all pull-request-derived text (resource names, annotations, chart values, renderer logs), strips ANSI escapes, puts log excerpts in fenced blocks with a fence longer than any backtick run inside, and never emits raw HTML except the `<details>`/`<summary>` tags it generates itself.
 - **Comment posting is the caller's job.** fluxplan only writes Markdown and step outputs. The calling workflow posts the sticky comment.
-- **Secrets (default).** Secret values are always redacted in every output: comments, full report, JSON, logs and artifacts. Secret objects are dropped. SOPS `ENC[...]` values, age blocks and credential-like key/value pairs in logs and errors are redacted, as in the reference.
-- **Redaction limits (SR-5, Iuri 2026-12-08).** Redaction is best effort for plaintext credentials outside Secret objects, for example in ConfigMaps, container arguments or environment variables. A configurable list of key patterns extends redaction. The caller is advised to use short artifact retention (the reference used 14 days).
+- **Secrets (default).** Secret values are always redacted in every output: comments, full report, JSON, logs and artifacts. Secret objects are reduced to identity and an in-memory hash, and never written out. SOPS `ENC[...]` values, age blocks and credential-like key/value pairs in logs and errors are redacted, as in the reference.
+- **Redaction limits (SR-5, Iuri 2026-12-08).** Redaction is best effort for plaintext credentials outside Secret objects, for example in ConfigMaps, container arguments or environment variables. A configurable list of key patterns extends redaction. The caller is advised to use short artifact retention (the closed consumer workflows used 14 days, not the reference actions; D2d, Iuri 2026-12-08).
 
 ### Rollout impact
 
@@ -140,11 +152,11 @@ Each decision below was made by Iuri on 2026-12-08 unless marked "default".
 
 ### Distribution
 
-- **Container image `ghcr.io/iuriaranda/fluxplan`**, linux amd64 and arm64, signed with keyless cosign. It contains fluxplan plus pinned `flux` and `flate`. It carries an AGPL-3.0 notice and a pointer to the flate source pinned to the exact bundled flate version or commit, and it includes flate's license text (SR-7, Iuri 2026-12-08).
-- **Standalone release binaries** of fluxplan for manual use, with checksums. Users bring their own `flux` and `flate`.
+- **Container image `ghcr.io/iuriaranda/fluxplan`**, linux amd64 and arm64, signed with keyless cosign. It contains fluxplan plus a pinned `flate`. It carries an AGPL-3.0 notice and a pointer to the flate source pinned to the exact bundled flate version or commit, and it includes flate's license text (SR-7, Iuri 2026-12-08).
+- **Standalone release binaries** of fluxplan for manual use, with checksums. Users bring their own `flate`.
 - **Workflows call fluxplan through a Docker container action** in the fluxplan repo, whose `action.yml` pins the image by digest.
 - **Signature verification (SR-6, Iuri 2026-12-08).** The docs explain how to verify the image signature with `cosign verify` and the release workflow identity. Releases include build provenance attestations. A CI check confirms that the digest in `action.yml` matches a signed release.
-- **Renovate** manages versions: the action commit pin in consumers, the image digest in `action.yml`, the bundled flux and flate versions, and the schema catalog pin.
+- **Renovate** manages versions: the action commit pin in consumers, the image digest in `action.yml`, the bundled flate version, and the schema catalog pin.
 - **Releases** use Semantic Versioning with `v` tags.
 
 ### Build method (for the issues later)
@@ -155,7 +167,7 @@ Each decision below was made by Iuri on 2026-12-08 unless marked "default".
 
 - **Good tests** check behaviour through the surface callers use: the CLI run function called with arguments and environment, and the report files it writes. They do not check internal helpers.
 - **Seams:**
-  1. **CLI run function** (`run(args, env, stdout, stderr) → exit code`). flux and flate are behind a process boundary, so tests use fake executables or recorded outputs. The cluster is behind client-go, so tests use a fake dynamic client, envtest, or a kind cluster in CI.
+  1. **CLI run function** (`run(args, env, stdout, stderr) → exit code`). flate is behind a process boundary, so tests use fake executables or recorded outputs. The cluster is behind client-go, so tests use a fake dynamic client, envtest, or a kind cluster in CI.
   2. **Report rendering:** change records in, Markdown out. The reference golden comments in flux-ci-actions (`tests/golden/{flate,live-generic,live-homelab}`) are the oracle for content and layout.
 - **Ported cases.** The reference's 51 Python unittest cases (cluster diff, capacity, golden comments) are ported as Go table tests where the behaviour is kept.
 - **Integration.** A fixture GitOps repo (base and head commits) for offline mode. A kind cluster with Flux, seeded with the base, for live mode: live diff, capacity, rollouts and RBAC-denied paths.
@@ -167,8 +179,8 @@ Each decision below was made by Iuri on 2026-12-08 unless marked "default".
 - The write-denied admission probe.
 - Posting the GitHub comment (the caller does it).
 - Cluster authentication and connectivity (the caller does it).
-- Secrets as rendered inputs. SOPS decryption is not required: missing Secret inputs are tolerated.
-- Importing flux or flate as Go libraries.
+- Secrets as rendered inputs. SOPS decryption is not required: fluxplan supplies placeholder inputs for missing `substituteFrom` Secrets and ConfigMaps (see "Placeholder inputs").
+- Importing flate as a Go library (it is AGPL-3.0, so it is only run as a separate process).
 - Migrating homelab and kubeboat workflows (separate follow-up work after the first release).
 
 ## Further Notes
@@ -190,3 +202,19 @@ All open questions are closed.
 ### Security review fixes (Iuri, 2026-12-08 02:06)
 
 All seven fixes from the [security review of 2026-12-08](security-review/2026-12-08-fluxplan.md) are applied as written: SR-1 render sandbox, SR-2 dry-run-only client wrapper, SR-3 renderer egress and environment, SR-4 Markdown escaping, SR-5 redaction limits, SR-6 signature verification, SR-7 AGPL source pointer.
+
+### Decisions on the ground-truth and contrarian findings (Iuri, 2026-12-08)
+
+- **D1. flate only, no flux binary.** Decided, on the condition that a side-by-side render on kubeboat matches. It matched, with one input requirement (see "Rendering and engines", "Renderer decision"). Reports: [ground-truth](ground-truth/2026-12-08-fluxplan.md), [contrarian](contrarian/2026-12-08-fluxplan.md).
+- **D2a. Secrets from flate.** Secrets are compared from the flate render, run with `--skip-kinds=CustomResourceDefinition`, reduced to identity plus a hash. See "Secrets are listed by name and action only".
+- **D2b. Sandbox field list.** The sandbox check lists the full set of fields it checks. See "Render sandbox against file escapes".
+- **D2c. Comment limit in UTF-8 bytes.** See "Report and comment", "Size".
+- **D2d. Retention wording.** The 14-day artifact retention lived in the closed consumer workflows, not in the reference actions. See "Redaction limits".
+- **D2e. homelab fails on fallback.** The homelab workflow fails when `live-status` is `fallback`. See "Consumers" and "Modes".
+
+### Defaults added by this revision, for Iuri to confirm
+
+- **Placeholder inputs.** flate treats SOPS-encrypted keys as missing, so a Kustomization whose `postBuild.substituteFrom` names a SOPS Secret is blocked (kubeboat's `components`). fluxplan generates a placeholder `--supply` file outside the tree for each such reference, using the keys found in the tree's Secret document and the value `placeholder`. See "Rendering and engines".
+- **Comment budget.** 60,000 bytes (a safety margin under 65,536).
+- **Hash key.** The Secret comparison hash is keyed with a per-run random key and never leaves memory.
+
