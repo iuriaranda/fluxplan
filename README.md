@@ -4,13 +4,14 @@ Go tool that validates Flux GitOps PR changes and reports one live diff, capacit
 ## Status
 
 fluxplan runs `flate test` against a GitOps checkout and reports whether
-rendering passed. It runs flate as a separate executable with an allowlisted
-environment and enables egress restrictions by default in GitHub Actions.
+rendering passed. With a base revision, it also reports the offline rendered diff.
+It runs flate as a separate executable with an allowlisted environment and
+enables egress restrictions by default in GitHub Actions.
 
 ## Usage
 
 Build with `go build ./cmd/fluxplan` and install flate on your PATH, or choose
-its executable with `--flate`. Run `./fluxplan --path ./gitops --output-dir ./reports`
+its executable with `--flate`. Run `./fluxplan --path ./gitops --base main --output-dir ./reports`
 to check a checkout. Run `./fluxplan version` to print the version.
 
 Flags override environment variables, which override defaults.
@@ -18,13 +19,19 @@ Flags override environment variables, which override defaults.
 | Flag | Environment variable | Default |
 | --- | --- | --- |
 | `--path` | `FLUXPLAN_PATH` | Current directory |
+| `--base` | `FLUXPLAN_BASE` | Empty (skip the rendered diff) |
+| `--full` | `FLUXPLAN_FULL` | False |
+| `-o`, `--output` | `FLUXPLAN_OUTPUT` | `markdown` |
 | `--output-dir` | `FLUXPLAN_OUTPUT_DIR` | Current directory |
 | `--flate` | `FLUXPLAN_FLATE` | `flate` on PATH |
 | `--restrict-egress` | `FLUXPLAN_RESTRICT_EGRESS` | True when `GITHUB_ACTIONS=true` |
 
 The output directory contains `comment.md`, `report-full.md`, and
-`changes.json`. When rendering fails, both Markdown reports start with the
-failure and show flate's diagnostics.
+`changes.json`. Standard output prints `comment.md` by default. Use `--full`
+for `report-full.md` or `-o json` for `changes.json`. JSON output takes
+precedence when both options are set. When rendering fails, both Markdown
+reports start with the failure and its reason.
 
-Exit code `0` means success, `1` means flate reported a render failure, and
-`2` means a usage, renderer startup, or report-writing error.
+Exit code `0` means success. Exit code `1` means rendering failed or flate's
+diff output was unreadable. Exit code `2` means a usage, renderer startup,
+or output error.

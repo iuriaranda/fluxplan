@@ -1,18 +1,27 @@
 package cli
 
 import (
+	"bytes"
 	"os/exec"
 	"strings"
 )
 
-func runFlate(binary, path string, restrictEgress bool, env []string) ([]byte, error) {
-	args := []string{"test", "-p", path, "--no-progress"}
+func flateCommand(binary string, env []string, restrictEgress bool, args ...string) *exec.Cmd {
+	args = append(args, "--no-progress")
 	if restrictEgress {
 		args = append(args, "--restrict-egress")
 	}
 	cmd := exec.Command(binary, args...)
 	cmd.Env = flateEnv(env)
-	return cmd.CombinedOutput()
+	return cmd
+}
+
+func runDiff(binary, path, base string, restrictEgress bool, env []string) ([]byte, string, error) {
+	cmd := flateCommand(binary, env, restrictEgress, "diff", "-p", path, "--base", base, "-o", "json")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	output, err := cmd.Output()
+	return output, stderr.String(), err
 }
 
 func flateEnv(env []string) []string {
