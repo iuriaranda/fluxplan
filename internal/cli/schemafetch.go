@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path"
@@ -25,9 +26,16 @@ const defaultSchemaTimeout = 30 * time.Second
 // maxSchemaBytes bounds one schema download.
 const maxSchemaBytes = 32 << 20
 
+// defaultMaxSchemaDocuments and defaultMaxSchemaTotalBytes bound all schema
+// documents one run loads, including local ones.
+const defaultMaxSchemaDocuments = 10000
+const defaultMaxSchemaTotalBytes = 512 << 20
+
 var (
 	errSchemaRefused  = errors.New("schema location refused")
 	errSchemaNotFound = errors.New("schema not found")
+
+	errSchemaLocationSegment = errors.New("schema location placeholder must start a path segment")
 )
 
 // schemaSource is one configured schema location. Remote sources are fetched
@@ -113,6 +121,11 @@ func newSchemaSource(location string) (*schemaSource, error) {
 		if u.Scheme != "https" || u.User != nil {
 			return nil, errors.New("schema location URL must use https")
 		}
+		if strings.Contains(location, "{{") && !strings.HasSuffix(prefix, "/") {
+			// The allowed prefix is a directory. A placeholder that continues
+			// the last path segment would make every schema URL fall outside it.
+			return nil, errSchemaLocationSegment
+		}
 		u.Path = cleanURLPath(u.Path)
 		u.RawQuery, u.Fragment = "", ""
 		return &schemaSource{remote: true, tmpl: tmpl, prefix: u, suffix: location[len(prefix):]}, nil
@@ -193,18 +206,46 @@ func port(u *url.URL) string {
 	return "80"
 }
 
-// blockedIP reports loopback, link-local, private, unspecified and multicast
-// addresses, including IPv4-mapped IPv6 forms.
+// specialUsePrefixes are non-public ranges that net.IP does not classify:
+// shared address space (RFC 6598, which includes Alibaba Cloud's metadata
+// address 100.100.100.200), benchmarking, IETF protocol assignments, "this
+// network", reserved space and broadcast, 6to4, NAT64, Teredo, benchmarking
+// and documentation prefixes for IPv6, discard-only and deprecated site-local.
+var specialUsePrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("100::/64"),
+	netip.MustParsePrefix("2001::/23"),
+	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("2002::/16"),
+	netip.MustParsePrefix("3fff::/20"),
+	netip.MustParsePrefix("5f00::/16"),
+	netip.MustParsePrefix("fec0::/10"),
+}
+
+// blockedIP reports addresses that are not public unicast: loopback,
+// link-local, private, unspecified, multicast and the special-use ranges
+// above, including IPv4-mapped IPv6 forms.
 func blockedIP(ip net.IP) bool {
-	if ip == nil {
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
 		return true
 	}
-	if v4 := ip.To4(); v4 != nil {
-		ip = v4
+	addr = addr.Unmap()
+	if !addr.IsGlobalUnicast() || addr.IsPrivate() {
+		return true
 	}
-	return ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified() ||
-		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() ||
-		ip.IsInterfaceLocalMulticast()
+	for _, prefix := range specialUsePrefixes {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
 }
 
 // schemaFetcher downloads schemas through one restricted HTTPS client.
@@ -214,6 +255,22 @@ type schemaFetcher struct {
 	cache   string
 	files   map[string]cachedSchema
 	timeout time.Duration
+
+	maxDocuments  int
+	maxTotalBytes int64
+
+	documents int
+	bytes     int64
+}
+
+// countSchema records one loaded document against the run-wide limits.
+func (f *schemaFetcher) countSchema(size int) error {
+	f.documents++
+	f.bytes += int64(size)
+	if f.documents > f.maxDocuments || f.bytes > f.maxTotalBytes {
+		return errSchemaLimit
+	}
+	return nil
 }
 
 type cachedSchema struct {
@@ -225,7 +282,12 @@ func newSchemaFetcher(locations []string, timeout time.Duration) (*schemaFetcher
 	if timeout <= 0 {
 		timeout = defaultSchemaTimeout
 	}
-	f := &schemaFetcher{files: map[string]cachedSchema{}, timeout: timeout}
+	f := &schemaFetcher{
+		files:         map[string]cachedSchema{},
+		timeout:       timeout,
+		maxDocuments:  defaultMaxSchemaDocuments,
+		maxTotalBytes: defaultMaxSchemaTotalBytes,
+	}
 	if len(locations) == 0 {
 		locations = defaultSchemaLocations()
 	}
@@ -285,14 +347,16 @@ func (f *schemaFetcher) checkRemoteURL(u *url.URL) error {
 
 func (f *schemaFetcher) close() {
 	if f != nil && f.cache != "" {
-		_ = os.RemoveAll(f.cache)
+		removeTrackedTempDir(f.cache)
 		f.cache = ""
 	}
 }
 
 func (f *schemaFetcher) cacheDir() (string, error) {
 	if f.cache == "" {
-		dir, err := os.MkdirTemp("", "fluxplan-schemas-*")
+		// Tracked so the signal watcher removes it on SIGINT/SIGTERM.
+		sweepBaseCopies(os.TempDir())
+		dir, err := makeTrackedTempDir("", schemaCachePrefix)
 		if err != nil {
 			return "", err
 		}
@@ -350,11 +414,9 @@ func schemaRefs(doc any, base string) []schemaRef {
 			if schema, ok := node["$schema"].(string); ok && !knownMetaSchema(schema) {
 				refs = append(refs, schemaRef{base, schema})
 			}
-			for key, child := range node {
-				switch key {
-				case "$ref", "$dynamicRef", "$recursiveRef", "$schema", "id", "$id":
-					continue
-				}
+			for _, child := range node {
+				// Walk every value, including object values under a key named
+				// "$ref" or "id": only string values are references.
 				walk(child, base)
 			}
 		case []any:
@@ -447,6 +509,8 @@ func (f *schemaFetcher) prepareSchemas(kind, apiVersion, k8sVersion string) erro
 
 var errSchemaDownload = errors.New("schemas could not be downloaded")
 
+var errSchemaLimit = errors.New("schema download limit exceeded")
+
 func withinDir(root, p string) bool {
 	rel, err := filepath.Rel(root, p)
 	if err != nil {
@@ -469,6 +533,9 @@ func (f *schemaFetcher) loadTree(first schemaJob) (bool, error) {
 		seen[job.url] = true
 		doc, found, err := f.load(job.schemaDoc)
 		if err != nil {
+			if errors.Is(err, errSchemaLimit) {
+				return false, errSchemaLimit
+			}
 			return false, errSchemaDownload
 		}
 		if !found {
@@ -565,6 +632,9 @@ func (f *schemaFetcher) load(doc schemaDoc) (any, bool, error) {
 		return nil, false, nil
 	}
 	if err != nil {
+		return nil, false, err
+	}
+	if err := f.countSchema(len(body)); err != nil {
 		return nil, false, err
 	}
 	var parsed any

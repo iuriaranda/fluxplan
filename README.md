@@ -82,15 +82,23 @@ the entire list and overrides `FLUXPLAN_SCHEMA_LOCATIONS`.
 
 fluxplan downloads remote schemas itself and gives kubeconform a local copy.
 A resource whose kind, API group or version is not a plain name is invalid,
-with the fixed message "resource kind/apiVersion is not a plain name". Remote
-schema locations must use `https`. Schema downloads, including every redirect
+with the fixed message "resource kind/apiVersion is not a plain name". The
+same applies when a top-level key (also inside List items) matches `kind` or
+`apiVersion` case-insensitively but is spelled differently, such as `KIND` or
+a `Kind` written with U+212A, and when kubeconform's own reading of the kind
+or apiVersion differs from the exact keys. Remote schema locations must use
+`https`, and a placeholder in a remote location must start a path segment. Schema downloads, including every redirect
 and every `$ref` inside a schema, must stay under the configured catalog
 prefixes or inside a local schema directory. Downloads refuse `http://` and
 `file://` references, and refuse connections to loopback, link-local, private,
-unspecified and multicast addresses. Schema downloads do not use a proxy, and
-each request has a 30-second timeout. If a schema cannot be downloaded, the
-report says "schemas could not be downloaded", validation stops, and the run
-fails. The schema URLs reveal resource kinds, API groups and versions to the
+unspecified and multicast addresses, and other special-use ranges such as
+`100.64.0.0/10`, `198.18.0.0/15`, `192.0.0.0/24`, `0.0.0.0/8`, `240.0.0.0/4`,
+`2002::/16` and the NAT64 prefixes. Schema downloads do not use a proxy, and
+each request has a 30-second timeout. One schema document is limited to
+32 MiB, and one run loads at most 10000 schema documents and 512 MiB in
+total. If a schema cannot be downloaded, the report says "schemas could not
+be downloaded", validation stops, and the run fails. If a limit is exceeded,
+the report says "schema download limit exceeded" instead. The schema URLs reveal resource kinds, API groups and versions to the
 schema host.
 
 ## Secrets
@@ -113,13 +121,13 @@ The base copy is capped at 512 MiB of regular file data and 100,000 archive
 entries. Exceeding either cap produces a Secret listing warning.
 
 fluxplan handles SIGINT and SIGTERM during rendering only to clean up. It
-cancels its flate and git child processes, removes its temporary base copy
-and placeholder supply directories, and exits with code 130 or 143,
+cancels its flate and git child processes, removes its temporary base copy,
+placeholder supply and schema cache directories, and exits with code 130 or 143,
 respectively, without writing reports. Signals before the first temporary
 directory exists use the default behaviour.
 
 Before creating either temporary directory, fluxplan removes
-`fluxplan-base-*` and `fluxplan-placeholder-*` directories directly under
+`fluxplan-base-*`, `fluxplan-placeholder-*` and `fluxplan-schemas-*` directories directly under
 the temporary root whose modification time is older than one hour. It only
 removes directories owned by the current user.
 

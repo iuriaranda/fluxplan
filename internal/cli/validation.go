@@ -24,6 +24,9 @@ type validationOptions struct {
 	locations []string
 	timeout   time.Duration     // per schema request; 0 means defaultSchemaTimeout
 	transport http.RoundTripper // tests only: trust a local TLS test server
+
+	maxSchemaDocuments  int   // tests only: 0 means defaultMaxSchemaDocuments
+	maxSchemaTotalBytes int64 // tests only: 0 means defaultMaxSchemaTotalBytes
 }
 
 type validationReport struct {
@@ -64,6 +67,12 @@ func (opts validationOptions) validate(input io.Reader) *validationReport {
 		return report
 	}
 	defer fetcher.close()
+	if opts.maxSchemaDocuments > 0 {
+		fetcher.maxDocuments = opts.maxSchemaDocuments
+	}
+	if opts.maxSchemaTotalBytes > 0 {
+		fetcher.maxTotalBytes = opts.maxSchemaTotalBytes
+	}
 	if opts.transport != nil {
 		fetcher.client.Transport = opts.transport
 	}
@@ -88,8 +97,8 @@ func (opts validationOptions) validate(input io.Reader) *validationReport {
 			return report
 		}
 		if len(doc.Content) != 0 {
-			if report.validateDocument(checker, fetcher, opts.version, doc.Content[0]) {
-				report.Reason = errSchemaDownload.Error()
+			if failure := report.validateDocument(checker, fetcher, opts.version, doc.Content[0]); failure != nil {
+				report.Reason = failure.Error()
 				_, _ = io.Copy(io.Discard, input)
 				break
 			}
@@ -112,51 +121,85 @@ func (f *schemaFetcher) newValidator(version string) (validator.Validator, error
 	})
 }
 
-// validateDocument returns true when schema loading failed, which stops validation.
-func (report *validationReport) validateDocument(checker validator.Validator, fetcher *schemaFetcher, version string, doc *yaml.Node) bool {
+// validateDocument returns a non-nil error when schema loading failed, which
+// stops validation.
+func (report *validationReport) validateDocument(checker validator.Validator, fetcher *schemaFetcher, version string, doc *yaml.Node) error {
 	if doc.ShortTag() == "!!null" {
-		return false
+		return nil
 	}
+	return report.validateNode(checker, fetcher, version, doc, true)
+}
+
+// validateNode checks one rendered document. top is false for the items that
+// kubeconform extracted from a List, which it does not expand again.
+func (report *validationReport) validateNode(checker validator.Validator, fetcher *schemaFetcher, version string, doc *yaml.Node, top bool) error {
 	var header struct {
 		Kind       string    `yaml:"kind"`
 		APIVersion string    `yaml:"apiVersion"`
 		Items      yaml.Node `yaml:"items"`
 	}
 	headerErr := doc.Decode(&header)
-	if header.Kind == "Secret" && headerErr == nil {
-		return false
-	}
-	if headerErr == nil && strings.EqualFold(header.Kind, "List") && header.Items.Kind == yaml.SequenceNode {
-		for _, item := range header.Items.Content {
-			if report.validateDocument(checker, fetcher, version, item) {
-				return true
-			}
-		}
-		return false
-	}
-	if headerErr != nil || !plainResourceName(header.Kind, header.APIVersion) {
-		report.Checked++
-		report.Invalid++
-		report.addError(validationError{Message: notPlainName})
-		return false
-	}
 	raw, err := yaml.Marshal(doc)
 	if err != nil {
 		report.Checked++
 		report.Invalid++
 		report.addError(validationError{Message: "could not encode rendered YAML"})
-		return false
+		return nil
 	}
-	if err := fetcher.prepareSchemas(header.Kind, header.APIVersion, version); err != nil {
-		return true
+	if top {
+		if subs := kubeconformResources(raw); len(subs) != 1 || !bytes.Equal(subs[0].Bytes, raw) {
+			for _, sub := range subs {
+				var node yaml.Node
+				if err := yaml.Unmarshal(sub.Bytes, &node); err != nil || len(node.Content) == 0 {
+					report.rejectName()
+					continue
+				}
+				if failure := report.validateNode(checker, fetcher, version, node.Content[0], false); failure != nil {
+					return failure
+				}
+			}
+			return nil
+		}
+	}
+	if header.Kind == "Secret" && headerErr == nil && !hasVariantIdentityKey(doc) {
+		if kind, apiVersion, err := kubeconformIdentity(raw); err == nil && kind == header.Kind && apiVersion == header.APIVersion {
+			return nil
+		}
+	}
+	if headerErr == nil && strings.EqualFold(header.Kind, "List") && header.Items.Kind == yaml.SequenceNode {
+		// A List without apiVersion is not expanded by kubeconform.
+		for _, item := range header.Items.Content {
+			if failure := report.validateNode(checker, fetcher, version, item, false); failure != nil {
+				return failure
+			}
+		}
+		return nil
+	}
+	if headerErr != nil || hasVariantIdentityKey(doc) || !plainResourceName(header.Kind, header.APIVersion) {
+		report.rejectName()
+		return nil
+	}
+	kind, apiVersion, err := kubeconformIdentity(raw)
+	if err != nil || kind != header.Kind || apiVersion != header.APIVersion || !plainResourceName(kind, apiVersion) {
+		report.rejectName()
+		return nil
+	}
+	if err := fetcher.prepareSchemas(kind, apiVersion, version); err != nil {
+		return err
 	}
 	for _, result := range checker.Validate("flate build", io.NopCloser(bytes.NewReader(raw))) {
 		if result.Status == validator.Error && len(result.ValidationErrors) == 0 && schemaLoadError(result.Err) {
-			return true
+			return errSchemaDownload
 		}
 		report.record(result)
 	}
-	return false
+	return nil
+}
+
+func (report *validationReport) rejectName() {
+	report.Checked++
+	report.Invalid++
+	report.addError(validationError{Message: notPlainName})
 }
 
 func (report *validationReport) record(result validator.Result) {

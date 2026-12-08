@@ -15,6 +15,7 @@ import (
 
 const baseCopyPrefix = "fluxplan-base-"
 const placeholderPrefix = "fluxplan-placeholder-"
+const schemaCachePrefix = "fluxplan-schemas-"
 
 var tempDirs = struct {
 	sync.Mutex
@@ -119,7 +120,7 @@ func sweepBaseCopiesForUID(root string, uid int) {
 	}
 	cutoff := time.Now().Add(-time.Hour)
 	for _, entry := range entries {
-		if !strings.HasPrefix(entry.Name(), baseCopyPrefix) && !strings.HasPrefix(entry.Name(), placeholderPrefix) {
+		if !strings.HasPrefix(entry.Name(), baseCopyPrefix) && !strings.HasPrefix(entry.Name(), placeholderPrefix) && !strings.HasPrefix(entry.Name(), schemaCachePrefix) {
 			continue
 		}
 		path := filepath.Join(root, entry.Name())
