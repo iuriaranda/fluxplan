@@ -38,6 +38,8 @@ func Run(args, env []string, stdout, stderr io.Writer) int {
 	format := envDefault(settings, "FLUXPLAN_OUTPUT", "markdown")
 	flags.StringVar(&format, "output", format, "stdout format: markdown or json")
 	flags.StringVar(&format, "o", format, "shorthand for --output")
+	maxCommentBytes := flags.Int("max-comment-bytes", defaultCommentBytes, "maximum comment size in UTF-8 bytes")
+	reportURL := flags.String("report-url", settings["FLUXPLAN_REPORT_URL"], "URL of the full report artifact")
 	full := flags.Bool("full", false, "print the full report")
 	restrictEgress := flags.Bool("restrict-egress", settings["GITHUB_ACTIONS"] == "true", "restrict renderer network egress")
 	if err := flags.Parse(args); err != nil {
@@ -71,13 +73,27 @@ func Run(args, env []string, stdout, stderr io.Writer) int {
 		}
 	}
 
+	if value, ok := settings["FLUXPLAN_MAX_COMMENT_BYTES"]; ok && !explicit["max-comment-bytes"] {
+		parsed, err := strconv.Atoi(value)
+		if err != nil || parsed <= 0 {
+			_, _ = fmt.Fprintln(stderr, "fluxplan: FLUXPLAN_MAX_COMMENT_BYTES must be a positive integer")
+			return 2
+		}
+		*maxCommentBytes = parsed
+	}
+	if *maxCommentBytes <= 0 {
+		_, _ = fmt.Fprintln(stderr, "fluxplan: --max-comment-bytes must be a positive integer")
+		return 2
+	}
+
 	result := report{Status: "ok", Base: *base, Changes: []change{}, Suppressed: []withheld{}}
-	comment, err := checkRender(*flate, *path, *restrictEgress, env, stderr, &result)
+	limits := commentLimits{bytes: *maxCommentBytes, reportURL: *reportURL}
+	comment, fullReport, err := checkRender(*flate, *path, *restrictEgress, env, stderr, &result, limits)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "fluxplan: start flate: %v\n", err)
 		return 2
 	}
-	files, err := writeReports(*outputDir, comment, result)
+	files, err := writeReports(*outputDir, comment, fullReport, result)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "fluxplan: write reports: %v\n", err)
 		return 2
@@ -99,34 +115,38 @@ func Run(args, env []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func checkRender(binary, path string, restrictEgress bool, env []string, stderr io.Writer, result *report) (string, error) {
+func checkRender(binary, path string, restrictEgress bool, env []string, stderr io.Writer, result *report, limits commentLimits) (string, string, error) {
 	output, err := flateCommand(binary, env, restrictEgress, "test", "-p", path).CombinedOutput()
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		result.Status = "failed"
-		return failureReport("flate test", exitErr.ExitCode(), string(output)), nil
+		posted, full := failureReport("flate test", exitErr.ExitCode(), string(output), limits)
+		return posted, full, nil
 	}
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if result.Base != "" {
 		raw, diagnostics, err := runDiff(binary, path, result.Base, restrictEgress, env)
 		if errors.As(err, &exitErr) {
 			result.Status = "failed"
-			return failureReport("flate diff", exitErr.ExitCode(), diagnostics), nil
+			posted, full := failureReport("flate diff", exitErr.ExitCode(), diagnostics, limits)
+			return posted, full, nil
 		}
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		if err := readDiff(raw, result); err != nil {
 			_, _ = fmt.Fprintf(stderr, "fluxplan: read diff: %v\n", err)
 			result.Status = "failed"
 			result.Changes = []change{}
 			result.Suppressed = []withheld{}
-			return fmt.Sprintf("## ❌ Render check failed\n\nThe diff output could not be read: %s.\n", diffReadReason(err)), nil
+			failure := fmt.Sprintf("## ❌ Render check failed\n\nThe diff output could not be read: %s.\n", diffReadReason(err))
+			return failure, failure, nil
 		}
 	}
-	return renderReport(*result), nil
+	posted, full := renderReport(*result, limits)
+	return posted, full, nil
 }
 
 func envDefault(env map[string]string, key, fallback string) string {

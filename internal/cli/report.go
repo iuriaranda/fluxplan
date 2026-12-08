@@ -11,21 +11,21 @@ import (
 // Match CSI, terminal control strings, and other ESC sequences.
 var ansiEscape = regexp.MustCompile("\x1b(?:\\[[0-?]*[ -/]*[@-~]|\\][^\x07\x1b]*(?:\x07|\x1b\\\\)|[PX^_][^\x1b]*\x1b\\\\|[ -/]*[0-~])")
 
-func failureReport(command string, code int, output string) string {
-	return fmt.Sprintf("## ❌ Render check failed\n\n`%s` exited %d.\n\n%s", command, code, fence(output, ""))
+func failureReport(command string, code int, output string, limits commentLimits) (posted, full string) {
+	header := fmt.Sprintf("## ❌ Render check failed\n\n`%s` exited %d.\n\n", command, code)
+	return limits.fitFailure(header, fence(output, ""))
 }
 
 type reportFiles struct {
 	comment, full, changes []byte
 }
 
-func writeReports(dir, comment string, result report) (reportFiles, error) {
+func writeReports(dir, comment, full string, result report) (reportFiles, error) {
 	data, err := json.Marshal(result)
 	if err != nil {
 		return reportFiles{}, err
 	}
-	markdown := []byte(comment)
-	files := reportFiles{comment: markdown, full: markdown, changes: append(data, '\n')}
+	files := reportFiles{comment: []byte(comment), full: []byte(full), changes: append(data, '\n')}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return reportFiles{}, err
 	}
