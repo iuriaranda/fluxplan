@@ -143,7 +143,11 @@ func (live liveCheck) markdown() string {
 	const heading = "\n### Live checks\n\n"
 	switch live.Status {
 	case liveFallback:
-		return fmt.Sprintf(heading+"Skipped: could not reach the cluster (%s). The live diff, capacity and live rollout facts are missing.\n", plain(live.Reason))
+		cause := "could not reach the cluster"
+		if live.host == "" {
+			cause = "no usable kubeconfig"
+		}
+		return fmt.Sprintf(heading+"Skipped: %s (%s). The live diff, capacity and live rollout facts are missing.\n", cause, plain(live.Reason))
 	case liveOK:
 		version := ""
 		if live.version != "" {
@@ -182,7 +186,9 @@ func writeLiveOutputs(path string, live liveCheck, stderr io.Writer) {
 }
 
 func liveReports(comment, full string, result report, warning string, limits commentLimits) (string, string) {
-	if result.Status == "failed" && result.Live.Status != liveOffline && !result.Live.required {
+	// A failed render replaces the report, so it has no "Live checks" section yet.
+	// Add one unless the report already carries it.
+	if result.Status == "failed" && result.Live.Status != liveOffline && !strings.Contains(comment, "\n### Live checks\n") {
 		section := result.Live.markdown()
 		full += section
 		if len(comment)+len(section) <= limits.bytes {

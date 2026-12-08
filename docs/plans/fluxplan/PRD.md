@@ -91,7 +91,7 @@ Each decision below was made by Iuri on 2026-12-08 unless marked "default".
   - **Cluster unreachable** (network, timeout, DNS): fallback to offline.
   - **Cluster reached but the live read is forbidden** (RBAC): this is a configuration error of the CI identity, not an outage. It is reported as a failure of the live sections, with the generic message plus `rbac-hint`, and is not silently turned into an offline report. It still follows the failure policy, so it does not change the exit code unless validation or rendering failed.
   An attacker who can make the cluster unreachable, for example by breaking the tailnet path, can suppress the live sections. They cannot change the offline result, and the warning shows the downgrade.
-- **Caller guidance (SR-9, D2e, Iuri 2026-12-08).** The homelab workflow fails its job when `live-status` is `fallback`, so a broken cluster path cannot produce a green but incomplete check. kubeboat runs offline (`live-status` is `offline`), so it never falls back. Other callers choose for themselves. The docs record this guidance.
+- **Caller guidance (SR-9, D2e, Iuri 2026-12-08).** The homelab workflow fails its job when `live-status` is `fallback` or `failed`, so a broken cluster path or a refused live read cannot produce a green but incomplete check. kubeboat runs offline (`live-status` is `offline`), so it never falls back. Other callers choose for themselves. The docs record this guidance.
 
 ### Validation
 
