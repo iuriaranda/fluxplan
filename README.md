@@ -28,3 +28,13 @@ failure and show flate's diagnostics.
 
 Exit code `0` means success, `1` means flate reported a render failure, and
 `2` means a usage, renderer startup, or report-writing error.
+
+## flate version
+
+fluxplan runs flate as a separate program. The container image will bundle the
+version pinned by `FLATE_VERSION` in [the CI workflow](.github/workflows/ci.yml).
+Manual users should use that same version. The [escape canary suite](test/escape)
+verifies file confinement for the pinned release.
+
+Run the suite locally with `go test -tags flate ./test/...` and flate on PATH,
+or set `FLATE_BIN` to the executable.
