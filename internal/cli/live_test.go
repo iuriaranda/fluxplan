@@ -19,21 +19,22 @@ import (
 
 func TestOfflineModeSelection(t *testing.T) {
 	for _, tt := range []struct {
-		name           string
-		args, env      []string
-		status, reason string
+		name                    string
+		args, env               []string
+		status, reason, overall string
+		code                    int
 	}{
-		{"default", nil, nil, "offline", "no kubeconfig configured"},
-		{"explicit offline", []string{"--mode", "offline"}, []string{"FLUXPLAN_MODE=live", "FLUXPLAN_KUBECONFIG=/missing"}, "offline", "offline mode selected"},
-		{"live missing config", nil, []string{"FLUXPLAN_MODE=live"}, "fallback", "no kubeconfig configured"},
+		{"default", nil, nil, "offline", "no kubeconfig configured", "ok", 0},
+		{"explicit offline", []string{"--mode", "offline"}, []string{"FLUXPLAN_MODE=live", "FLUXPLAN_KUBECONFIG=/missing"}, "offline", "offline mode selected", "ok", 0},
+		{"live missing config", nil, []string{"FLUXPLAN_MODE=live"}, "failed", "no kubeconfig configured", "failed", 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
 			fake := newFakeFlate(t, "", "", 0)
 			var stdout, stderr bytes.Buffer
 			args := append([]string{"--path", t.TempDir(), "--output-dir", dir, "--flate", fake.path}, tt.args...)
-			require.Zero(t, cli.Run(args, tt.env, &stdout, &stderr))
-			require.JSONEq(t, `{"status":"ok","base":"","changes":[],"suppressed":[],"live":{"status":"`+tt.status+`","reason":"`+tt.reason+`"}}`, readFile(t, filepath.Join(dir, "changes.json")))
+			require.Equal(t, tt.code, cli.Run(args, tt.env, &stdout, &stderr))
+			require.JSONEq(t, `{"status":"`+tt.overall+`","base":"","changes":[],"suppressed":[],"live":{"status":"`+tt.status+`","reason":"`+tt.reason+`"}}`, readFile(t, filepath.Join(dir, "changes.json")))
 		})
 	}
 }
@@ -69,7 +70,7 @@ func TestFallbackFailureCommentBudget(t *testing.T) {
 	fake := newFakeFlate(t, "render failed", "", 1)
 	dir := t.TempDir()
 	var stdout, stderr bytes.Buffer
-	args := []string{"--mode", "live", "--path", t.TempDir(), "--flate", fake.path, "--output-dir", dir, "--max-comment-bytes", "160"}
+	args := []string{"--mode", "auto", "--path", t.TempDir(), "--flate", fake.path, "--output-dir", dir, "--kubeconfig", filepath.Join(t.TempDir(), "missing"), "--max-comment-bytes", "160"}
 	require.Equal(t, 1, cli.Run(args, nil, &stdout, &stderr))
 	const warning = "⚠️ **Live check skipped:** could not reach the cluster at `unknown`. This report is offline only.\n\n"
 	comment := readFile(t, filepath.Join(dir, "comment.md"))

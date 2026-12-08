@@ -26,6 +26,8 @@ type liveCheck struct {
 	host    string
 	version string
 	hint    string
+	// required is set when an explicit --mode live cannot reach the cluster.
+	required bool
 }
 
 var liveProbeTimeout = 15 * time.Second
@@ -37,9 +39,9 @@ func selectLive(mode, path, hint string) liveCheck {
 	if path == "" {
 		status := liveOffline
 		if mode == "live" {
-			status = liveFallback
+			status = liveFailed
 		}
-		return liveCheck{Status: status, Reason: "no kubeconfig configured"}
+		return liveCheck{Status: status, Reason: "no kubeconfig configured", required: mode == "live"}
 	}
 
 	if run := activeRun.Load(); run != nil {
@@ -49,9 +51,19 @@ func selectLive(mode, path, hint string) liveCheck {
 	defer cancel()
 	client, host, err := cluster.NewClient(path, liveProbeTimeout)
 	if err != nil {
-		return liveCheck{Status: liveFallback, Reason: err.Error(), host: host}
+		live := liveCheck{Status: liveFallback, Reason: err.Error(), host: host}
+		if mode == "live" {
+			live.Status, live.required = liveFailed, true
+		}
+		return live
 	}
-	return liveProbeReport(client.Probe(ctx), host, hint)
+	live := liveProbeReport(client.Probe(ctx), host, hint)
+	// An explicit --mode live requires the cluster: a missing, unusable or
+	// unreachable kubeconfig fails the run instead of falling back.
+	if mode == "live" && live.Status == liveFallback {
+		live.Status, live.required = liveFailed, true
+	}
+	return live
 }
 
 func liveProbeReport(result cluster.ProbeResult, host, hint string) liveCheck {
@@ -109,6 +121,14 @@ func kubeconfigInside(config, checkout string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
+// requiredFailure is the fixed banner for a failed explicit --mode live run.
+func (live liveCheck) requiredFailure() string {
+	if !live.required {
+		return ""
+	}
+	return "❌ **The live check failed:** " + sanitize(live.Reason, false) + ". `--mode live` requires the cluster, so this run failed.\n\n"
+}
+
 func (live liveCheck) warning() string {
 	if live.Status != liveFallback {
 		return ""
@@ -132,6 +152,9 @@ func (live liveCheck) markdown() string {
 		}
 		return fmt.Sprintf(heading+"Connected to the cluster at %s%s with read-only access. The live diff, capacity and live rollout facts are not part of this release yet.\n", inlineCode(live.host), version)
 	case liveFailed:
+		if live.required {
+			return heading + "Failed: " + sanitize(live.Reason, false) + ". `--mode live` requires the cluster, so this run failed.\n"
+		}
 		text := heading + "The live sections failed: " + sanitize(live.Reason, false) + "."
 		if live.hint != "" {
 			text += " " + plain(live.hint)
@@ -160,7 +183,7 @@ func writeLiveOutputs(path string, live liveCheck, stderr io.Writer) {
 }
 
 func liveReports(comment, full string, result report, warning string, limits commentLimits) (string, string) {
-	if result.Status == "failed" && result.Live.Status != liveOffline {
+	if result.Status == "failed" && result.Live.Status != liveOffline && !result.Live.required {
 		section := result.Live.markdown()
 		full += section
 		if len(comment)+len(section) <= limits.bytes {

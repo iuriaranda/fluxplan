@@ -54,8 +54,7 @@ content.
 characters such as the C1 character U+009B (the 8-bit CSI), so escape it
 before you show it anywhere.
 
-Exit code `0` means success. Exit code `1` means rendering failed or flate's
-diff output was unreadable. Exit code `2` means a usage, renderer startup,
+Exit code `0` means success. Exit code `1` means rendering failed, an explicit `--mode live` could not reach the cluster, or flate's diff output was unreadable. Exit code `2` means a usage, renderer startup,
 or output error.
 
 ## Live mode
@@ -69,7 +68,7 @@ or output error.
 | Mode | Behavior |
 | --- | --- |
 | `auto` | Probe when a kubeconfig is available. Otherwise run offline. |
-| `live` | Probe the cluster. A missing or unusable kubeconfig causes a fallback. |
+| `live` | Probe the cluster. A missing or unusable kubeconfig, or an unreachable cluster, fails the run. |
 | `offline` | Run without contacting the cluster. |
 
 The caller establishes connectivity and authentication. Write the kubeconfig
@@ -92,8 +91,8 @@ rendered diff. Live diff, capacity, and live rollout facts are pending.
 | --- | --- |
 | `ok` | The cluster answered a read-only probe. |
 | `offline` | Offline mode was selected or auto mode found no kubeconfig. |
-| `fallback` | A kubeconfig error or connectivity problem prevented the probe. The reason identifies the failure category. |
-| `failed` | The cluster returned HTTP 401 or 403. This is an additional status for a live read rejected by the cluster. |
+| `fallback` | In `auto` mode, a kubeconfig error or connectivity problem prevented the probe. The reason identifies the failure category. |
+| `failed` | The cluster returned HTTP 401 or 403, or `--mode live` could not reach the cluster. |
 
 A fallback puts a warning first in both Markdown reports. It shows only the
 server's scheme and host, including its port when present. It shows `unknown`
@@ -104,8 +103,7 @@ the whole warning. The full report retains the complete render result.
 On HTTP 401 or 403, the live checks section reports the refusal and appends
 the optional RBAC hint. The hint is flattened to one line and
 limited to 500 UTF-8 bytes. A refusal changes an otherwise successful report
-to `partial`. A refusal or fallback leaves the exit code governed by the
-render and validation results. The homelab workflow fails its job when
+to `partial`. A refusal (401 or 403) or an `auto`-mode fallback leaves the exit code governed by the render and validation results. An explicit `--mode live` that cannot use or reach the cluster fails the run: exit code `1`, `live-status=failed`, `status` `failed` in `changes.json`, and a fixed `❌ **The live check failed:** …` banner first in both Markdown reports. The homelab workflow fails its job when
 `live-status=fallback`. kubeboat runs with `--mode offline`.
 
 Every cluster request goes through a guarded transport. It allows GET for

@@ -136,10 +136,13 @@ func Run(args, env []string, stdout, stderr io.Writer) int {
 	defer finish()
 	live := selectLive(*mode, configPath, clipBytes(singleLine(*rbacHint), 500))
 	result := report{Status: "ok", Live: live, Base: *base, Changes: []change{}, Suppressed: []withheld{}}
-	if live.Status == liveFailed {
+	switch {
+	case live.required:
+		result.Status = "failed"
+	case live.Status == liveFailed:
 		result.Status = "partial"
 	}
-	warning := live.warning()
+	warning := live.warning() + live.requiredFailure()
 	limits := commentLimits{bytes: max(0, *maxCommentBytes-len(warning)), reportURL: redact.text(*reportURL), redact: redact}
 	comment, fullReport, err := checkRender(*flate, *path, *restrictEgress, env, stderr, &result, limits)
 	rendered()
@@ -219,7 +222,9 @@ func checkRender(binary, path string, restrictEgress bool, env []string, stderr 
 		}
 		rows, err := renderSecretChanges(binary, path, basePath, baseErr, restrictEgress, env, supply.files)
 		if err != nil {
-			result.Status = "partial"
+			if result.Status != "failed" {
+				result.Status = "partial"
+			}
 			result.SecretWarning = "Secrets could not be listed: " + err.Error() + "."
 		} else {
 			result.Changes = append(result.Changes, rows...)
