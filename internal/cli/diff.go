@@ -9,6 +9,26 @@ import (
 	"strings"
 )
 
+// diffReadError describes why flate's diff output could not be read with a
+// fixed reason. Decoder errors quote characters of the input, which may hold
+// rendered values, so Reason never repeats them.
+type diffReadError struct {
+	Reason string
+	err    error
+}
+
+func (e *diffReadError) Error() string { return e.Reason }
+func (e *diffReadError) Unwrap() error { return e.err }
+
+const (
+	reasonEmpty      = "empty diff"
+	reasonShape      = "expected a diff object or array"
+	reasonInvalid    = "invalid diff JSON"
+	reasonStatus     = "unknown diff status"
+	reasonChanges    = "the changes field is not a list"
+	reasonSuppressed = "the suppressed field is not a list"
+)
+
 type action string
 
 const (
@@ -73,7 +93,7 @@ type report struct {
 func readDiff(raw []byte, r *report) error {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 {
-		return errors.New("empty diff")
+		return &diffReadError{Reason: reasonEmpty}
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
@@ -81,17 +101,17 @@ func readDiff(raw []byte, r *report) error {
 	switch raw[0] {
 	case '[':
 		if err := decoder.Decode(&docs); err != nil {
-			return err
+			return &diffReadError{Reason: fieldReason(err), err: err}
 		}
 	case '{':
 		if err := decoder.Decode(&docs[0]); err != nil {
-			return err
+			return &diffReadError{Reason: fieldReason(err), err: err}
 		}
 	default:
-		return errors.New("expected a diff object or array")
+		return &diffReadError{Reason: reasonShape}
 	}
 	if !json.Valid(raw) {
-		return errors.New("invalid diff JSON")
+		return &diffReadError{Reason: reasonInvalid}
 	}
 	for _, doc := range docs {
 		for _, item := range doc.Changes {
@@ -118,7 +138,7 @@ func readDiff(raw []byte, r *report) error {
 				}
 				row.WhatChanged = hint(row.Edits)
 			default:
-				return errors.New("unknown diff status")
+				return &diffReadError{Reason: reasonStatus}
 			}
 			r.Changes = append(r.Changes, row)
 		}
@@ -148,4 +168,24 @@ func ownerRank(o owner) int {
 		return 0
 	}
 	return 1
+}
+
+// fieldReason names the list field a type error points at, from the decoder's
+// field path rather than the input. Any other decoder error is reported as
+// invalid JSON.
+func fieldReason(err error) string {
+	var typeErr *json.UnmarshalTypeError
+	if errors.As(err, &typeErr) {
+		field := typeErr.Field
+		if at := strings.LastIndex(field, "."); at >= 0 {
+			field = field[at+1:]
+		}
+		switch field {
+		case "changes":
+			return reasonChanges
+		case "suppressed":
+			return reasonSuppressed
+		}
+	}
+	return reasonInvalid
 }

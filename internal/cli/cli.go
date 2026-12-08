@@ -72,7 +72,7 @@ func Run(args, env []string, stdout, stderr io.Writer) int {
 	}
 
 	result := report{Status: "ok", Base: *base, Changes: []change{}, Suppressed: []withheld{}}
-	comment, err := checkRender(*flate, *path, *restrictEgress, env, &result)
+	comment, err := checkRender(*flate, *path, *restrictEgress, env, stderr, &result)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "fluxplan: start flate: %v\n", err)
 		return 2
@@ -99,7 +99,7 @@ func Run(args, env []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func checkRender(binary, path string, restrictEgress bool, env []string, result *report) (string, error) {
+func checkRender(binary, path string, restrictEgress bool, env []string, stderr io.Writer, result *report) (string, error) {
 	output, err := flateCommand(binary, env, restrictEgress, "test", "-p", path).CombinedOutput()
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
@@ -119,10 +119,11 @@ func checkRender(binary, path string, restrictEgress bool, env []string, result 
 			return "", err
 		}
 		if err := readDiff(raw, result); err != nil {
+			_, _ = fmt.Fprintf(stderr, "fluxplan: read diff: %v\n", err)
 			result.Status = "failed"
 			result.Changes = []change{}
 			result.Suppressed = []withheld{}
-			return "## ❌ Render check failed\n\nThe diff output could not be read.\n", nil
+			return fmt.Sprintf("## ❌ Render check failed\n\nThe diff output could not be read: %s.\n", diffReadReason(err)), nil
 		}
 	}
 	return renderReport(*result), nil
@@ -133,4 +134,12 @@ func envDefault(env map[string]string, key, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+func diffReadReason(err error) string {
+	var readErr *diffReadError
+	if errors.As(err, &readErr) {
+		return readErr.Reason
+	}
+	return reasonInvalid
 }

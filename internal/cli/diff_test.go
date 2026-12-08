@@ -158,8 +158,8 @@ func TestOfflineDiffFailure(t *testing.T) {
 		want   string
 	}{
 		{"nonzero", flateResult{stdout: "raw-output-canary", stderr: "\x1b[31mbad base\x1b[0m", code: 9}, "`flate diff` exited 9.\n\n```\nbad base\n```\n"},
-		{"invalid JSON", flateResult{stdout: "raw-output-canary"}, "The diff output could not be read."},
-		{"trailing JSON", flateResult{stdout: "{} {} raw-output-canary"}, "The diff output could not be read."},
+		{"invalid JSON", flateResult{stdout: "raw-output-canary"}, "The diff output could not be read: expected a diff object or array."},
+		{"trailing JSON", flateResult{stdout: "{} {} raw-output-canary"}, "The diff output could not be read: invalid diff JSON."},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			code, dir, stdout, stderr := runOffline(t, test.result, nil, nil)
@@ -170,6 +170,34 @@ func TestOfflineDiffFailure(t *testing.T) {
 			changes := readFile(t, filepath.Join(dir, "changes.json"))
 			require.JSONEq(t, `{"status":"failed","base":"main","changes":[],"suppressed":[]}`, changes)
 			for _, output := range []string{comment, readFile(t, filepath.Join(dir, "report-full.md")), changes, stdout, stderr} {
+				require.NotContains(t, output, "raw-output-canary")
+			}
+		})
+	}
+}
+
+func TestOfflineDiffUnreadableReason(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		diff   string
+		reason string
+	}{
+		{"empty stdout", "", "empty diff"},
+		{"non-JSON stdout", "raw-output-canary", "expected a diff object or array"},
+		{"trailing JSON", "{} {}", "invalid diff JSON"},
+		{"syntax error", `{"changes": SECRETVALUE-canary}`, "invalid diff JSON"},
+		{"changes is a string", `{"changes": "SECRETVALUE-canary"}`, "the changes field is not a list"},
+		{"suppressed is a string", `{"suppressed": "SECRETVALUE-canary"}`, "the suppressed field is not a list"},
+		{"unknown status", `{"changes": [{"status": "SECRETVALUE-canary"}]}`, "unknown diff status"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			code, dir, stdout, stderr := runOffline(t, flateResult{stdout: test.diff}, nil, nil)
+			require.Equal(t, 1, code, stderr)
+			comment := readFile(t, filepath.Join(dir, "comment.md"))
+			require.Equal(t, "## ❌ Render check failed\n\nThe diff output could not be read: "+test.reason+".\n", comment)
+			require.Contains(t, strings.Split(stderr, "\n"), "fluxplan: read diff: "+test.reason)
+			for _, output := range []string{comment, readFile(t, filepath.Join(dir, "report-full.md")), readFile(t, filepath.Join(dir, "changes.json")), stdout, stderr} {
+				require.NotContains(t, output, "SECRETVALUE-canary")
 				require.NotContains(t, output, "raw-output-canary")
 			}
 		})
