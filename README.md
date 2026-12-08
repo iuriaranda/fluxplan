@@ -87,6 +87,25 @@ fluxplan writes the supply file outside the render tree and Git checkout and
 removes it when the run ends. The reports list the placeholder references.
 Values behind placeholders and changes to those values are not shown.
 
+## Redaction
+
+fluxplan redacts SOPS `ENC[...]` values, age encrypted blocks and private
+keys, PEM private key blocks, and credential-like key/value pairs. It matches
+credential keys by case-insensitive suffixes such as `password`, `token`,
+and `api_key`. Booleans such as `automountServiceAccountToken: true` are never
+redacted. Redaction applies to the comment, the full report,
+`changes.json`, stdout, and stderr, including renderer failure logs.
+
+Repeat `--redact-key PATTERN` to add RE2 key suffix patterns, or set
+`FLUXPLAN_REDACT_KEYS` to patterns separated by newlines. If you supply the
+flag, its patterns replace the environment list. Both options extend the
+built-in suffixes.
+
+Redaction is best effort for plaintext credentials outside Secret objects,
+including those in ConfigMaps, container arguments, and environment variables.
+A credential under a harmless-looking key can still appear. Keep workflow
+artifact retention short, for example 14 days.
+
 ## flate version
 
 fluxplan runs flate as a separate program. The container image will bundle the
