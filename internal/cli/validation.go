@@ -6,11 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
-	"os"
-	"path/filepath"
+	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/yannh/kubeconform/pkg/validator"
 	"go.yaml.in/yaml/v3"
@@ -18,9 +17,13 @@ import (
 
 const defaultKubernetesVersion = "1.35.0"
 
+const notPlainName = "resource kind/apiVersion is not a plain name"
+
 type validationOptions struct {
 	version   string
 	locations []string
+	timeout   time.Duration     // per schema request; 0 means defaultSchemaTimeout
+	transport http.RoundTripper // tests only: trust a local TLS test server
 }
 
 type validationReport struct {
@@ -54,9 +57,19 @@ type validationError struct {
 
 func (opts validationOptions) validate(input io.Reader) *validationReport {
 	report := &validationReport{missing: make(map[schemaKind]int)}
-	checker, err := opts.newValidator()
+	fetcher, err := newSchemaFetcher(opts.locations, opts.timeout)
 	if err != nil {
 		report.Reason = err.Error()
+		_, _ = io.Copy(io.Discard, input)
+		return report
+	}
+	defer fetcher.close()
+	if opts.transport != nil {
+		fetcher.client.Transport = opts.transport
+	}
+	checker, err := fetcher.newValidator(opts.version)
+	if err != nil {
+		report.Reason = "invalid schema location"
 		_, _ = io.Copy(io.Discard, input)
 		return report
 	}
@@ -75,83 +88,75 @@ func (opts validationOptions) validate(input io.Reader) *validationReport {
 			return report
 		}
 		if len(doc.Content) != 0 {
-			report.validateDocument(checker, doc.Content[0])
+			if report.validateDocument(checker, fetcher, opts.version, doc.Content[0]) {
+				report.Reason = errSchemaDownload.Error()
+				_, _ = io.Copy(io.Discard, input)
+				break
+			}
 		}
 	}
+	report.finishMissingSchemas()
+	return report
 }
 
-func (opts validationOptions) newValidator() (validator.Validator, error) {
-	for _, location := range opts.locations {
-		if err := checkSchemaLocation(location); err != nil {
-			return nil, err
-		}
+func (f *schemaFetcher) newValidator(version string) (validator.Validator, error) {
+	locations, err := f.kubeconformLocations()
+	if err != nil {
+		return nil, err
 	}
-	if len(opts.locations) == 0 {
-		opts.locations = defaultSchemaLocations()
-	}
-	return validator.New(opts.locations, validator.Opts{
-		KubernetesVersion:    opts.version,
+	return validator.New(locations, validator.Opts{
+		KubernetesVersion:    version,
 		IgnoreMissingSchemas: true,
 		Strict:               false,
 		SkipKinds:            map[string]struct{}{"Secret": {}},
 	})
 }
 
-func checkSchemaLocation(location string) error {
-	if location == "" {
-		return errors.New("schema location is empty")
-	}
-	prefix, _, templated := strings.Cut(location, "{{")
-	if strings.Contains(prefix, "://") {
-		u, err := url.Parse(prefix)
-		if err != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") {
-			return errors.New("invalid schema location URL")
-		}
-		return nil
-	}
-	path := location
-	if templated {
-		path = filepath.Dir(prefix)
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		return fmt.Errorf("schema location: %w", err)
-	}
-	if wantDir := templated || !strings.HasSuffix(location, "json"); info.IsDir() != wantDir {
-		return fmt.Errorf("schema location has unexpected file type: %s", path)
-	}
-	return nil
-}
-
-// Inspect the document inside the splitter before encoding it for kubeconform.
-func (report *validationReport) validateDocument(checker validator.Validator, doc *yaml.Node) {
+// validateDocument returns true when schema loading failed, which stops validation.
+func (report *validationReport) validateDocument(checker validator.Validator, fetcher *schemaFetcher, version string, doc *yaml.Node) bool {
 	if doc.ShortTag() == "!!null" {
-		return
+		return false
 	}
 	var header struct {
-		Kind  string
-		Items yaml.Node
+		Kind       string    `yaml:"kind"`
+		APIVersion string    `yaml:"apiVersion"`
+		Items      yaml.Node `yaml:"items"`
 	}
-	_ = doc.Decode(&header)
-	if header.Kind == "Secret" {
-		return
+	headerErr := doc.Decode(&header)
+	if header.Kind == "Secret" && headerErr == nil {
+		return false
 	}
-	if strings.EqualFold(header.Kind, "List") && header.Items.Kind == yaml.SequenceNode {
+	if headerErr == nil && strings.EqualFold(header.Kind, "List") && header.Items.Kind == yaml.SequenceNode {
 		for _, item := range header.Items.Content {
-			report.validateDocument(checker, item)
+			if report.validateDocument(checker, fetcher, version, item) {
+				return true
+			}
 		}
-		return
+		return false
+	}
+	if headerErr != nil || !plainResourceName(header.Kind, header.APIVersion) {
+		report.Checked++
+		report.Invalid++
+		report.addError(validationError{Message: notPlainName})
+		return false
 	}
 	raw, err := yaml.Marshal(doc)
 	if err != nil {
 		report.Checked++
 		report.Invalid++
 		report.addError(validationError{Message: "could not encode rendered YAML"})
-		return
+		return false
+	}
+	if err := fetcher.prepareSchemas(header.Kind, header.APIVersion, version); err != nil {
+		return true
 	}
 	for _, result := range checker.Validate("flate build", io.NopCloser(bytes.NewReader(raw))) {
+		if result.Status == validator.Error && len(result.ValidationErrors) == 0 && schemaLoadError(result.Err) {
+			return true
+		}
 		report.record(result)
 	}
+	return false
 }
 
 func (report *validationReport) record(result validator.Result) {
@@ -226,7 +231,11 @@ func renderValidation(report *validationReport, budget int) (summary, posted, fu
 
 	var errors, missing []string
 	for _, item := range report.Errors {
-		errors = append(errors, fmt.Sprintf("- %s %s: %s: %s\n", plain(item.Kind), inlineCode(resourceName(item.Namespace, item.Name)), inlineCode(item.Path), plain(clipBytes(sanitize(item.Message, false), 300))))
+		path := "(empty path)"
+		if item.Path != "" {
+			path = inlineCode(item.Path)
+		}
+		errors = append(errors, fmt.Sprintf("- %s %s: %s: %s\n", plain(item.Kind), inlineCode(resourceName(item.Namespace, item.Name)), path, plain(clipBytes(sanitize(item.Message, false), 300))))
 	}
 	for _, entry := range report.MissingSchemas {
 		kind := entry.Kind

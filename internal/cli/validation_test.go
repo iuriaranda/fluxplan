@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -212,4 +214,71 @@ func TestKubeconformValidationBehavior(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestValidationRejectsNonPlainKindAndGroup(t *testing.T) {
+	traversal := "apiVersion: x/v1\nkind: ../../../../../datreeio/CRDs-catalog/main/kustomize.toolkit.fluxcd.io/kustomization\nmetadata: {name: traversal-canary}\n"
+	group := "apiVersion: ../../datreeio/v1\nkind: ConfigMap\nmetadata: {name: group-canary}\n"
+	duplicate := "kind: ConfigMap\nkind: ../../dup-canary\napiVersion: v1\nmetadata: {name: dup}\n"
+	code, comment, stderr, full, changes := runValidation(t, flateResult{stdout: configMap + "---\n" + traversal + "---\n" + group + "---\n" + duplicate},
+		nil, []string{"FLUXPLAN_SCHEMA_LOCATIONS=" + schemaMirror})
+	require.Equal(t, 1, code, stderr)
+	require.Contains(t, comment, "4 resources checked, 3 invalid, 0 skipped (no schema)")
+	for _, output := range []string{comment, stderr, full, changes} {
+		require.NotContains(t, output, "canary")
+		require.NotContains(t, output, "../")
+	}
+	require.Equal(t, 3, strings.Count(full, "resource kind/apiVersion is not a plain name"))
+}
+
+func TestValidationSchemaDownloadFailureFailsRun(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "schema-download-canary", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(server.Close)
+	code, comment, stderr, full, changes := runValidation(t, flateResult{stdout: configMap + "---\n" + configMap},
+		[]string{"--schema-location", server.URL + "/pinned/{{.ResourceKind}}.json"}, nil)
+	require.Equal(t, 1, code, stderr)
+	require.Contains(t, comment, "### Validation\n\nValidation could not run.")
+	require.Contains(t, full, "schemas could not be downloaded")
+	require.Contains(t, changes, `"reason":"schemas could not be downloaded"`)
+	require.Contains(t, changes, `"status":"failed"`)
+	for _, output := range []string{comment, stderr, full, changes} {
+		require.NotContains(t, output, "schema-download-canary")
+		require.NotContains(t, output, "127.0.0.1")
+	}
+}
+
+func TestValidationExpandsListsWithoutAPIVersion(t *testing.T) {
+	list := "kind: List\nitems:\n- apiVersion: v1\n  kind: ConfigMap\n  metadata: {name: a}\n- apiVersion: v1\n  kind: ConfigMap\n  metadata: {name: b}\n  data: {x: [1]}\n"
+	code, comment, stderr, _, _ := runValidation(t, flateResult{stdout: list}, nil, []string{"FLUXPLAN_SCHEMA_LOCATIONS=" + schemaMirror})
+	require.Equal(t, 1, code, stderr)
+	require.Contains(t, comment, "2 resources checked, 1 invalid, 0 skipped (no schema)")
+	require.Contains(t, comment, "- ConfigMap `b`: `/data/x`: got array, want string")
+}
+
+func TestValidationEscapesMessages(t *testing.T) {
+	manifest := "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: a}\ndata: {x: \"<b>*x*</b> | [y]\"}\n"
+	code, comment, stderr, full, _ := runValidation(t, flateResult{stdout: manifest}, nil, []string{"FLUXPLAN_SCHEMA_LOCATIONS=testdata/pattern-schemas"})
+	require.Equal(t, 1, code, stderr)
+	const escaped = "`'<b>*x*</b> | [y]' does not match pattern '^[a-z]+$'`"
+	require.Contains(t, comment, escaped)
+	require.Contains(t, full, escaped)
+}
+
+func TestValidationCountsYAMLParseErrorAsInvalid(t *testing.T) {
+	code, comment, stderr, full, changes := runValidation(t, flateResult{stdout: configMap + "---\nfoo: [\n"}, nil, []string{"FLUXPLAN_SCHEMA_LOCATIONS=" + schemaMirror})
+	require.Equal(t, 1, code, stderr)
+	require.Contains(t, comment, "❌ 2 resources checked, 1 invalid, 0 skipped (no schema)")
+	require.Contains(t, full, "could not parse rendered YAML")
+	require.Contains(t, changes, `"status":"failed"`)
+}
+
+func TestValidationShowsEmptyPath(t *testing.T) {
+	code, comment, stderr, full, _ := runValidation(t, flateResult{stdout: configMap + "---\nfoo: [\n"}, nil, []string{"FLUXPLAN_SCHEMA_LOCATIONS=" + schemaMirror})
+	require.Equal(t, 1, code, stderr)
+	require.Contains(t, full, "could not parse rendered YAML")
+	require.Contains(t, full, "(empty path)")
+	require.NotContains(t, full, ": ``:")
+	require.NotContains(t, comment, ": ``:")
 }

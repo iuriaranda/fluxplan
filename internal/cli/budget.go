@@ -49,7 +49,11 @@ func (limits commentLimits) fitReport(summary, fullSummary string, details []res
 			}
 		}
 	}
-	if candidate, ok := fitDetails(summary, details, 0, limits.bytes-len(note), limits.bytes, link, note); ok {
+	// The zero-cap fallback runs even when the summary is longer than target.
+	// It keeps the 400-byte commentMargin, so the comment keeps room for later
+	// sections. With the validation summary, a 1100-byte budget therefore omits
+	// the Details section instead of showing an empty one.
+	if candidate, ok := fitDetails(summary, details, 0, limits.bytes-max(commentMargin, len(note)), limits.bytes, link, note); ok {
 		return candidate, full
 	}
 

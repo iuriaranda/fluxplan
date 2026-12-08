@@ -45,7 +45,7 @@ func Run(args, env []string, stdout, stderr io.Writer) int {
 	maxCommentBytes := flags.Int("max-comment-bytes", defaultCommentBytes, "maximum comment size in UTF-8 bytes")
 	reportURL := flags.String("report-url", settings["FLUXPLAN_REPORT_URL"], "URL of the full report artifact")
 	full := flags.Bool("full", false, "print the full report")
-	restrictEgress := flags.Bool("restrict-egress", settings["GITHUB_ACTIONS"] == "true", "restrict renderer network egress")
+	restrictEgress := flags.Bool("restrict-egress", settings["GITHUB_ACTIONS"] == "true", "restrict flate network egress only; schema downloads are not affected")
 	flags.StringVar(&validation.version, "kubernetes-version", envDefault(settings, "FLUXPLAN_KUBERNETES_VERSION", defaultKubernetesVersion), "Kubernetes schema version")
 	flags.Func("schema-location", "kubeconform schema location (repeatable)", func(location string) error {
 		validation.locations = append(validation.locations, location)
