@@ -127,14 +127,15 @@ func TestRolloutOwnerFromWorkloadLabels(t *testing.T) {
 
 func TestRolloutPostedSummaryWhenFullReportExceedsBudget(t *testing.T) {
 	diff := manyRollouts(60)
-	_, baseline := runRollout(t, diff, flateResult{stdout: "[]"}, "--max-comment-bytes", "128")
+	// 9,000 bytes holds the table and a partial entry list but not the details.
+	_, baseline := runRollout(t, diff, flateResult{stdout: "[]"}, "--max-comment-bytes", "9000")
 	summary, _, _ := strings.Cut(readFile(t, filepath.Join(baseline, "comment.md")), "\n_The Details section")
 	full := readFile(t, filepath.Join(baseline, "report-full.md"))
 	_, dir := runRollout(t, diff, flateResult{stdout: "[]"}, "--max-comment-bytes", fmt.Sprint(len(summary)))
 	require.Greater(t, len(full), len(summary))
 	require.Equal(t, summary, readFile(t, filepath.Join(dir, "comment.md")))
 	require.Contains(t, summary, "### Rollout impact\n\n60 will roll")
-	require.Contains(t, summary, "and 40 more in the full report")
+	require.Contains(t, summary, "more in the full report")
 	require.NotContains(t, summary, "### Details")
 	require.Equal(t, full, readFile(t, filepath.Join(dir, "report-full.md")))
 }
@@ -175,6 +176,10 @@ func TestRolloutAntiAffinityTopologyAndNamespaces(t *testing.T) {
 		{"other namespace", "kubernetes.io/hostname", `,"namespaces":["other"]`, ""},
 		{"empty namespace list", "kubernetes.io/hostname", `,"namespaces":[]`, "needs another eligible node."},
 		{"all namespaces", "kubernetes.io/hostname", `,"namespaceSelector":{}`, "needs another eligible node."},
+		{"other namespace plus all namespaces", "kubernetes.io/hostname", `,"namespaces":["other"],"namespaceSelector":{}`, "needs another eligible node."},
+		{"matching namespace plus all namespaces", "kubernetes.io/hostname", `,"namespaces":["apps"],"namespaceSelector":{}`, "needs another eligible node."},
+		{"other namespace plus unknown selector", "kubernetes.io/hostname", `,"namespaces":["other"],"namespaceSelector":{"matchLabels":{"team":"apps"}}`, ""},
+		{"selector that is not a mapping", "kubernetes.io/hostname", `,"namespaceSelector":"all"`, ""},
 		{"unknown namespaces", "kubernetes.io/hostname", `,"namespaceSelector":{"matchLabels":{"team":"apps"}}`, ""},
 		{"unknown selector with matching namespace", "kubernetes.io/hostname", `,"namespaces":["apps"],"namespaceSelector":{"matchLabels":{"team":"apps"}}`, ""},
 	} {

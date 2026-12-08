@@ -106,11 +106,11 @@ func fitRollout(r report, room int) string {
 	if len(section) <= room || r.Rollout == nil {
 		return section
 	}
-	// Keep the existing overflow fallback when the summary cannot fit even
-	// with every rollout entry omitted.
+	// When even the counts do not fit, the table has already used the budget.
+	// Show the counts and no entries, so the section adds as little as possible.
 	smallest := renderRollout(r, 0)
 	if len(smallest) > room {
-		return section
+		return smallest
 	}
 	for limit := min(rolloutCommentLimit, len(r.Rollout.Workloads)) - 1; limit > 0; limit-- {
 		if candidate := renderRollout(r, limit); len(candidate) <= room {

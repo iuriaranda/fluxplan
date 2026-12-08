@@ -137,17 +137,21 @@ func (w rolloutWorkload) surgeClaims(pod any, index rolloutIndex) ([]string, str
 	return claims, accessMode
 }
 
+// matchesPodNamespace follows the Kubernetes rule that a term applies to the
+// union of the listed namespaces and the namespaces its selector picks. An
+// empty selector picks every namespace, so it matches whatever the list says.
+// A non-empty selector needs live namespace labels, so offline it matches
+// nothing.
 func matchesPodNamespace(term any, namespace string) bool {
+	selector := field(term, "namespaceSelector")
+	if match, ok := selector.(map[string]any); ok && len(match) == 0 {
+		return true
+	}
 	namespaces := items(field(term, "namespaces"))
 	if len(namespaces) > 0 && !slices.Contains(namespaces, any(namespace)) {
 		return false
 	}
-	selector := field(term, "namespaceSelector")
-	if selector == nil {
-		return true
-	}
-	match, ok := selector.(map[string]any)
-	return ok && len(match) == 0
+	return selector == nil
 }
 
 func matchesPod(value any, labels map[string]any) bool {

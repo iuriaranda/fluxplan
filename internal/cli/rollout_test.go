@@ -266,11 +266,11 @@ func TestRolloutCommentBudget(t *testing.T) {
 	full := readFile(t, filepath.Join(dir, "report-full.md"))
 	require.Contains(t, comment, "### Rollout impact\n\n60 will roll")
 	require.Contains(t, comment, "The Details section was omitted to keep the comment short.")
-	require.Greater(t, len(comment), 128)
-	require.Contains(t, comment, "and 40 more in the full report")
-	require.Contains(t, comment, "- 🔄 Deployment `apps/api-000` rolls (RollingUpdate, maxSurge 25%, maxUnavailable 25%)")
-	require.Equal(t, 20, strings.Count(comment, "- 🔄 Deployment"))
+	require.Greater(t, len(comment), 128, "the table alone is over the budget")
+	require.Contains(t, comment, "All 60 workloads are in the full report.")
+	require.Zero(t, strings.Count(comment, "- 🔄 Deployment"), "when the counts do not fit, no entries are listed")
 	require.Equal(t, 60, strings.Count(full, "- 🔄 Deployment"))
+	require.Contains(t, full, "- 🔄 Deployment `apps/api-000` rolls (RollingUpdate, maxSurge 25%, maxUnavailable 25%)")
 	require.NotContains(t, comment, "### Details")
 }
 

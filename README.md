@@ -170,6 +170,11 @@ to flate to omit Helm chart metadata while preserving checksum annotations
 for rollout analysis. A checksum-only change can trigger a rollout entry.
 The rendered diff table and details omit checksum annotations.
 
+The `--strip-attr` list still hides `helm.sh/chart`, `app.kubernetes.io/version`
+and `chart`. A change only to the pod-template `helm.sh/chart` label rolls the
+pods, but fluxplan does not report it: the diff shows no change and the rollout
+section has no entry.
+
 The section lists new and deleted workloads, rolling template changes, and
 template changes held by `OnDelete` or by a StatefulSet partition that covers
 every replica. Replica-only changes and updates to referenced ConfigMaps or
@@ -185,10 +190,12 @@ ReadWriteOncePod claims because both pods are on the same node.
 
 Anti-affinity warnings distinguish node-level separation
 (`kubernetes.io/hostname`) from other topology domains. A term must apply
-to the workload's namespace. An empty `namespaceSelector` matches all
-namespaces, and non-empty selectors require live namespace labels and are
-skipped offline. The report also flags suspended Flux owners and
-reconcile-disabled workloads.
+to the workload's namespace. Kubernetes applies a term to the union of
+`namespaces` and `namespaceSelector`, so an empty `namespaceSelector` matches
+all namespaces even when `namespaces` lists others. Non-empty selectors require
+live namespace labels and are skipped offline. The report also flags suspended
+Flux owners and reconcile-disabled workloads on new and changed workloads.
+Deleted workloads get no held-back warning.
 
 Each workload gets at most one warning per kind. Readiness and PVC warnings
 list up to three names, and host port warnings list up to five ports, with
@@ -202,8 +209,12 @@ the report is partial and checks that only use the diff still run.
 
 Workloads with warnings appear first. The posted comment lists up to 20
 workloads and drops entries from the end to fit `--max-comment-bytes`, keeping
-the summary counts and an omission note. The full report and JSON list up to
-200 workloads. Summary counts cover all findings.
+the summary counts and an omission note. When the validation summary and the
+rendered diff table already use the whole budget, the comment keeps the counts
+and lists no entries, so the rollout section adds only a few hundred bytes. The
+table itself is never shortened, so a very large diff can still exceed the
+budget. The full report and JSON list up to 200 workloads. Summary counts cover
+all findings.
 
 ## Placeholder inputs
 
