@@ -44,15 +44,19 @@ func renderReport(r report, limits commentLimits) (posted, full string) {
 		if len(r.Changes) == 0 {
 			out.WriteString("No rendered changes. Kustomizations and HelmReleases render the same as the base branch.\n")
 		}
-		if len(r.Suppressed) > 0 {
-			out.WriteByte('\n')
-			for _, entry := range r.Suppressed {
-				fmt.Fprintf(&out, "⚠️ %d entries withheld for %s: %s\n", entry.Count,
-					plain(entry.Parent.label()), plain(entry.Reason))
-			}
+	}
+	summary := out.String()
+	out.Reset()
+	if r.Base != "" && len(r.Suppressed) > 0 {
+		out.WriteByte('\n')
+		for _, entry := range r.Suppressed {
+			fmt.Fprintf(&out, "⚠️ %d entries withheld for %s: %s\n", entry.Count,
+				plain(entry.Parent.label()), plain(entry.Reason))
 		}
 	}
 	out.WriteString("\n### Live checks\n\nSkipped: offline mode. The live diff, capacity and live rollout facts need cluster access.\n")
+	postedSummary := summary + renderRollout(r, rolloutCommentLimit) + out.String()
+	fullSummary := summary + renderRollout(r, rolloutFullLimit) + out.String()
 	if len(r.Changes) > 0 {
 		var lastOwner string
 		for _, row := range r.Changes {
@@ -70,7 +74,7 @@ func renderReport(r report, limits commentLimits) (posted, full string) {
 			details = append(details, resourceDetail{header.String(), resourceDiff(row)})
 		}
 	}
-	return limits.fitReport(out.String(), details)
+	return limits.fitReport(postedSummary, fullSummary, details)
 }
 
 func actionLabel(a action) string {

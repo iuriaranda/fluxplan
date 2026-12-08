@@ -62,6 +62,7 @@ func fakeFlateSecrets(t *testing.T, repo string, render, diff, headSecrets, base
 
 type baseFlateResults struct {
 	test, suppliedTest flateResult
+	rollout            flateResult
 	suppliedDiff       *flateResult
 }
 
@@ -128,6 +129,9 @@ fi
 build)
 # The Secret call must discard stderr: its output may hold Secret values.
 [ ! -e /proc/self/fd/2 ] || [ "$(readlink /proc/self/fd/2)" = /dev/null ] || exit 98
+if [ "$4" = --only-kinds=PersistentVolumeClaim,Kustomization,HelmRelease ]; then
+%[13]s
+fi
 if [ "$4" = %[4]s ]; then
 %[11]s
 else
@@ -135,7 +139,7 @@ else
 fi
 ;;
 esac
-`, shellQuote(fake.argv), shellQuote(fake.env), shellQuote(fake.supplies), shellQuote(repo), base.suppliedTest.shell(), base.test.shell(), cases.String(), render.shell(), diffWithSupply.shell(), diff.shell(), headSecrets.shell(), baseSecrets.shell())
+`, shellQuote(fake.argv), shellQuote(fake.env), shellQuote(fake.supplies), shellQuote(repo), base.suppliedTest.shell(), base.test.shell(), cases.String(), render.shell(), diffWithSupply.shell(), diff.shell(), headSecrets.shell(), baseSecrets.shell(), base.rollout.shell())
 	require.NoError(t, os.WriteFile(fake.path, []byte(script), 0o755))
 	return fake
 }

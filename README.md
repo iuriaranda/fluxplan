@@ -70,7 +70,7 @@ parse error names only the document number. If listing Secrets fails, the
 report shows a warning above the summary table.
 
 In `changes.json`, `ok` means the requested checks completed, `partial` means
-the Secret listing failed while the rest of the report completed, and `failed`
+a Secret or rollout lookup failed while the rest of the report completed, and `failed`
 means the render check or offline diff failed. Both `ok` and `partial` exit
 with code 0. A `failed` report exits with code 1.
 
@@ -92,6 +92,31 @@ The base copy comes from `git archive`, so it leaves out paths marked
 `export-ignore` in `.gitattributes` and the contents of submodules. A Secret
 that only lives there shows as created, because it is missing from the base
 copy.
+
+## Rollout impact
+
+With `--base`, fluxplan checks the offline diff for Deployment, StatefulSet,
+and DaemonSet pod template changes, including checksum annotations. Replica
+changes and updates to referenced ConfigMaps or Secrets leave the rollout
+section quiet when the pod template is unchanged. The section also lists
+new and deleted workloads and identifies `OnDelete` template changes.
+Workloads with warnings come first, so the comment's 20-line cap never hides
+them.
+
+The report shows update strategies and warns when a Recreate Deployment,
+a RollingUpdate Deployment that can take down all replicas at once, or a
+single-replica StatefulSet is expected to cause downtime. For rollouts that
+rely on a surge pod, it flags exclusive PVC access modes, host ports,
+required pod anti-affinity that matches the workload, and containers without
+readiness probes. It also flags changes held back by suspended Flux owners
+or a reconcile-disabled workload.
+
+When the diff contains a workload row, fluxplan makes one additional
+`flate build --only-kinds=PersistentVolumeClaim,Kustomization,HelmRelease`
+call against the head checkout. If it fails, the report is partial and the
+checks that only use the diff still run. Rollout warnings never fail the run.
+The comment lists up to 20 workloads, and the full report and JSON list up
+to 200. Summary counts cover all findings.
 
 ## Placeholder inputs
 

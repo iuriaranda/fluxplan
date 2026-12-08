@@ -29,11 +29,17 @@ type resourceDetail struct {
 	header, body string
 }
 
-func (limits commentLimits) fitReport(summary string, details []resourceDetail) (posted, full string) {
+func (limits commentLimits) fitReport(summary, fullSummary string, details []resourceDetail) (posted, full string) {
 	link := limits.reportLink()
-	full, _ = assembleReport(summary, details, -1, link)
-	if len(full) <= limits.bytes {
+	full, _ = assembleReport(fullSummary, details, -1, link)
+	if summary == fullSummary && len(full) <= limits.bytes {
 		return full, full
+	}
+	if summary != fullSummary {
+		candidate, _ := assembleReport(summary, details, -1, link)
+		if len(candidate) <= limits.bytes {
+			return candidate, full
+		}
 	}
 	if len(details) == 0 {
 		return summary + fmt.Sprintf("\n_The summary exceeds the %d-byte comment budget. See %s._\n", limits.bytes, link), full
