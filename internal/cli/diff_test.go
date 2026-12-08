@@ -60,8 +60,8 @@ func TestOfflineDiffArguments(t *testing.T) {
 	}{
 		{name: "no base"},
 		{name: "base flag", args: []string{"--base", "main"}, diff: "main", renderedBase: "`main`"},
-		{name: "base env and restricted egress", env: []string{"FLUXPLAN_BASE=trunk", "GITHUB_ACTIONS=true"}, extra: "--restrict-egress\n", diff: "trunk", renderedBase: "`trunk`"},
-		{name: "flag wins", args: []string{"--base", "HEAD~1"}, env: []string{"FLUXPLAN_BASE=trunk"}, diff: "HEAD~1", renderedBase: "`HEAD~1`"},
+		{name: "base env and restricted egress", env: []string{"FLUXPLAN_BASE=main", "GITHUB_ACTIONS=true"}, extra: "--restrict-egress\n", diff: "main", renderedBase: "`main`"},
+		{name: "flag wins", args: []string{"--base", "HEAD"}, env: []string{"FLUXPLAN_BASE=trunk"}, diff: "HEAD", renderedBase: "`HEAD`"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fake := fakeFlateCommands(t, flateResult{}, flateResult{stdout: `{"changes":[]}`, stderr: "successful diff diagnostics"})
@@ -77,7 +77,18 @@ func TestOfflineDiffArguments(t *testing.T) {
 				want += "diff\n-p\n" + path + "\n--base\n" + test.diff + "\n-o\njson\n--no-progress\n" + test.extra
 				require.Contains(t, comment, "Base "+test.renderedBase+" · offline")
 			}
-			require.Equal(t, want, readFile(t, fake.argv))
+			argv := readFile(t, fake.argv)
+			if test.diff != "" {
+				build := "build\n--only-kinds=Secret\n-p\n"
+				flags := "\n-o\njson\n--no-progress\n" + test.extra
+				head := build + path + flags
+				rest, found := strings.CutPrefix(argv, want+head+build)
+				require.True(t, found, argv)
+				basePath, _, _ := strings.Cut(rest, "\n")
+				require.NotEqual(t, path, basePath)
+				want += head + build + basePath + flags
+			}
+			require.Equal(t, want, argv)
 		})
 	}
 }

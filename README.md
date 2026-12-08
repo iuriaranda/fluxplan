@@ -58,6 +58,17 @@ Exit code `0` means success. Exit code `1` means rendering failed or flate's
 diff output was unreadable. Exit code `2` means a usage, renderer startup,
 or output error.
 
+## Secrets
+
+The offline report lists created and deleted Secrets by identity and owning
+Flux object. Secret value changes are never shown, and a Secret that exists on
+both sides is not listed. fluxplan reads Secret names with a separate
+`flate build --only-kinds=Secret` call for the head and for the base. It
+renders the base from a temporary archive of the base revision, skipping
+symlinks, so `git` must be on PATH. It discards stderr from that call, and a
+parse error names only the document number. If listing Secrets fails, the
+report shows a warning and the run keeps its exit code.
+
 ## flate version
 
 fluxplan runs flate as a separate program. The container image will bundle the

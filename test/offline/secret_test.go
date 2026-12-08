@@ -56,28 +56,36 @@ spec:
 `)
 	write("kubernetes/app/kustomization.yaml", `apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-resources: [configmap.yaml, secret.yaml]
+resources: [configmap.yaml, secret.yaml, rotated.yaml]
 `)
-	writeValues := func(config, secret string) {
+	writeValues := func(config, secret, identity, rotated string) {
 		t.Helper()
 		write("kubernetes/app/configmap.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: example\n  namespace: default\ndata:\n  value: "+config+"\n")
 		write("kubernetes/app/secret.yaml", "apiVersion: v1\nkind: Secret\nmetadata:\n  name: private\n  namespace: default\nstringData:\n  value: "+secret+"\n")
+		write("kubernetes/app/rotated.yaml", "apiVersion: v1\nkind: Secret\nmetadata:\n  name: "+identity+"\n  namespace: default\nstringData:\n  value: "+rotated+"\n")
 	}
+	const deletedSecret, createdSecret = "secret-deleted-canary", "secret-created-canary"
 	const oldSecret, newSecret = "secret-before-canary", "secret-after-canary"
-	writeValues("config-before-canary", oldSecret)
+	writeValues("config-before-canary", oldSecret, "retired", deletedSecret)
 	git("add", ".")
 	git("commit", "-qm", "base")
-	writeValues("config-after-canary", newSecret)
+	writeValues("config-after-canary", newSecret, "introduced", createdSecret)
 	git("add", ".")
 	git("commit", "-qm", "head")
 
 	var stdout, stderr bytes.Buffer
-	code := cli.Run([]string{"--flate", binary, "--path", repo, "--base", "HEAD~1", "--output-dir", out}, []string{path}, &stdout, &stderr)
+	code := cli.Run([]string{"--flate", binary, "--path", repo, "--base", "HEAD~1", "--output-dir", out}, []string{path, "HOME=" + home}, &stdout, &stderr)
 	require.Zero(t, code, "stdout: %s\nstderr: %s", stdout.String(), stderr.String())
 	comment, err := os.ReadFile(filepath.Join(out, "comment.md"))
 	require.NoError(t, err)
 	require.Contains(t, string(comment), "| 🟡 changed | ConfigMap | `default/example` | Kustomization flux-system/app |")
 	require.Contains(t, string(comment), "- config-before-canary\n+ config-after-canary")
+	require.Contains(t, string(comment), "| 🟢 created | Secret | `default/introduced` | Kustomization flux-system/app | added |")
+	require.Contains(t, string(comment), "| 🔴 deleted | Secret | `default/retired` | Kustomization flux-system/app | removed |")
+	require.Contains(t, string(comment), "Secret value changes are never shown.")
+	homeEntries, err := os.ReadDir(home)
+	require.NoError(t, err)
+	require.Empty(t, homeEntries)
 	outputs := []string{stdout.String(), stderr.String()}
 	entries, err := os.ReadDir(out)
 	require.NoError(t, err)
@@ -90,5 +98,9 @@ resources: [configmap.yaml, secret.yaml]
 	for _, output := range outputs {
 		require.NotContains(t, output, oldSecret)
 		require.NotContains(t, output, newSecret)
+		require.NotContains(t, output, deletedSecret)
+		require.NotContains(t, output, createdSecret)
+		require.NotContains(t, output, "default/private")
+		require.NotContains(t, output, `"name":"private"`)
 	}
 }
