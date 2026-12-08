@@ -45,7 +45,7 @@ Each decision below was made by Iuri on 2026-12-08 unless marked "default".
 
 - **New tool, new repo.** fluxplan is built from scratch in iuriaranda/fluxplan (public, MIT). The flux-ci-actions approach is dropped: iuriaranda/flux-ci-actions#1, iuriaranda/homelab#191 and iuriaranda/kubeboat#157 are closed. The branch of flux-ci-actions#1 (head `b4c5b68`) is the reference implementation for behaviour and comment layout.
 - **Parity.** The report keeps the same content and layout as the reference comments. Byte-identical output is not required.
-- **Consumers.** homelab first (live mode), then kubeboat (offline mode, Kubernetes 1.29.4). The homelab workflow fails its job when `live-status` is `fallback` (SR-9, D2e, Iuri 2026-12-08).
+- **Consumers.** homelab first (live mode), then kubeboat (offline mode, Kubernetes 1.29.4). The homelab workflow fails its job when `live-status` is `fallback` or `failed` (SR-9, D2e, Iuri 2026-12-08).
 - **Out of scope: write-denied probe.** The reference `assert-write-denied` probe is not part of fluxplan.
 
 ### Rendering and engines
@@ -84,14 +84,14 @@ Each decision below was made by Iuri on 2026-12-08 unless marked "default".
 - **Live mode** runs when fluxplan can reach the cluster through the kubeconfig. It produces the live diff, capacity and live rollout facts.
 - **Offline mode** runs without cluster access. It produces validation and a rendered diff between the base branch and the pull request. The live sections (live diff, capacity, live rollout facts) appear in the report, clearly marked as skipped with the reason.
 - **Mode selection** is explicit (`--mode auto|live|offline`, default `auto`). In `auto`, fluxplan runs live mode if the kubeconfig connects, and offline mode otherwise.
-- **Unreachable cluster falls back to offline (O1, Iuri 2026-12-08).** In `live` or `auto` mode, if the cluster cannot be reached, fluxplan produces an offline report instead of failing. The exit code follows the normal failure policy. The fallback is made visible in two ways:
+- **Unreachable cluster (O1, Iuri 2026-12-08).** (Changed 2026-12-08 by Iuri: explicit live fails instead of falling back.) In `auto` mode, if the cluster cannot be reached or there is no usable kubeconfig, fluxplan produces an offline report instead of failing. The exit code follows the normal failure policy. In explicit `--mode live`, the same cases fail the run: exit code 1, `live-status` is `failed`, and `status` in `changes.json` is `failed`. The fallback is made visible in two ways:
   - a prominent warning at the top of the comment, above the summary table, for example "⚠️ **Live check skipped:** could not reach the cluster at `<API server from kubeconfig>`. This report is offline only.";
-  - a step output `live-status` with values `ok`, `fallback` or `offline`, plus `live-status-reason`. A caller that wants the live check to be mandatory fails its job when `live-status` is `fallback`.
+  - a step output `live-status` with values `ok`, `fallback`, `offline` or `failed`, plus `live-status-reason`. A caller that wants the live check to be mandatory fails its job when `live-status` is `fallback` or `failed`.
 - **Fallback implications.** A fallback is a degraded check: the live diff, capacity and live rollout facts are missing, while the job can still be green. The prominent warning and the output keep it from being silent. Two cases are distinguished:
   - **Cluster unreachable** (network, timeout, DNS): fallback to offline.
   - **Cluster reached but the live read is forbidden** (RBAC): this is a configuration error of the CI identity, not an outage. It is reported as a failure of the live sections, with the generic message plus `rbac-hint`, and is not silently turned into an offline report. It still follows the failure policy, so it does not change the exit code unless validation or rendering failed.
   An attacker who can make the cluster unreachable, for example by breaking the tailnet path, can suppress the live sections. They cannot change the offline result, and the warning shows the downgrade.
-- **Caller guidance (SR-9, D2e, Iuri 2026-12-08).** The homelab workflow fails its job when `live-status` is `fallback`, so a broken cluster path cannot produce a green but incomplete check. kubeboat runs offline (`live-status` is `offline`), so it never falls back. Other callers choose for themselves. The docs record this guidance.
+- **Caller guidance (SR-9, D2e, Iuri 2026-12-08).** The homelab workflow fails its job when `live-status` is `fallback` or `failed`, so a broken cluster path or a refused live read cannot produce a green but incomplete check. kubeboat runs offline (`live-status` is `offline`), so it never falls back. Other callers choose for themselves. The docs record this guidance.
 
 ### Validation
 
@@ -136,7 +136,7 @@ Each decision below was made by Iuri on 2026-12-08 unless marked "default".
 
 - **Exit non-zero only on validation errors or render errors.**
 - **Downtime, surge-blocked, drain-safety and capacity issues are warnings** in the report. They do not fail the run.
-- **A fallback from live to offline (O1) is a warning**, shown at the top of the comment and in the `live-status` output. It does not fail the run.
+- **A fallback from live to offline (O1) is a warning**, shown at the top of the comment and in the `live-status` output. It does not fail the run. In explicit `--mode live`, an unreachable cluster or no usable kubeconfig fails the run with exit code 1 (Changed 2026-12-08 by Iuri: explicit live fails instead of falling back).
 
 ### Cluster access and auth
 
@@ -195,7 +195,7 @@ Each decision below was made by Iuri on 2026-12-08 unless marked "default".
 
 All open questions are closed.
 
-- **O1. Unreachable cluster in `live` or `auto` mode.** Decided: fall back to an offline report with a clear warning, not a failure. The warning is at the top of the comment, and the `live-status` output lets callers choose to fail. A cluster that is reached but forbids the live read is reported as a live-section failure, not as a fallback. See "Modes".
+- **O1. Unreachable cluster in `live` or `auto` mode.** (Changed 2026-12-08 by Iuri: explicit live fails instead of falling back.) Decided: in `auto`, fall back to an offline report with a clear warning, not a failure. In explicit `--mode live`, fail the run with exit code 1 and `live-status=failed`. The warning is at the top of the comment, and the `live-status` output lets callers choose to fail. A cluster that is reached but forbids the live read is reported as a live-section failure, not as a fallback. See "Modes".
 - **O2. PDB allowing zero disruptions.** Decided: accept. It is a drain-safety warning. See "Rollout impact".
 - **O3. Kubeconfig location for the container action.** Decided: accept. The kubeconfig lives outside the rendered tree, under `/github/home` or `/github/runner_temp`. See "Cluster access and auth".
 - **O4. Client-side-apply HelmReleases.** Decided: accept the approximate live diff, clearly marked approximate. See "Rendering and engines".
