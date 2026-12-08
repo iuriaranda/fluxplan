@@ -246,11 +246,14 @@ ReadWriteOncePod claims because both pods are on the same node.
 Anti-affinity warnings distinguish node-level separation
 (`kubernetes.io/hostname`) from other topology domains. A term must apply
 to the workload's namespace. Kubernetes applies a term to the union of
-`namespaces` and `namespaceSelector`, so an empty `namespaceSelector` matches
-all namespaces even when `namespaces` lists others. Non-empty selectors require
-live namespace labels and are skipped offline. The report also flags suspended
-Flux owners and reconcile-disabled workloads on new and changed workloads.
-Deleted workloads get no held-back warning.
+`namespaces` and `namespaceSelector`. A `namespaces` list that names the
+workload's namespace is enough, even with a selector. An empty
+`namespaceSelector` matches all namespaces even when `namespaces` lists others.
+That covers `{}`, `{matchLabels: {}}` and `{matchExpressions: []}`. Other
+selectors require live namespace labels and are skipped offline. The report also
+flags suspended Flux owners and reconcile-disabled workloads. A deleted
+workload under a suspended owner, or one marked reconcile-disabled, gets the same
+warning, because Flux does not prune it and it keeps running.
 
 Each workload gets at most one warning per kind. Readiness and PVC warnings
 list up to three names, and host port warnings list up to five ports, with
@@ -258,8 +261,8 @@ a count when more items are affected. Rollout warnings never fail the run.
 
 Fluxplan runs one extra
 `flate build --only-kinds=PersistentVolumeClaim,Kustomization,HelmRelease`
-against the head checkout when a workload is new or its pod template changed.
-Replica-only and deletion-only diffs skip that lookup. If the lookup fails,
+against the head checkout when a workload is new, deleted, or its pod template
+changed. Replica-only diffs skip that lookup. If the lookup fails,
 the report is partial and checks that only use the diff still run.
 
 Workloads with warnings appear first. The posted comment lists up to 20

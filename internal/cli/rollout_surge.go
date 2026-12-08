@@ -138,20 +138,27 @@ func (w rolloutWorkload) surgeClaims(pod any, index rolloutIndex) ([]string, str
 }
 
 // matchesPodNamespace follows the Kubernetes rule that a term applies to the
-// union of the listed namespaces and the namespaces its selector picks. An
-// empty selector picks every namespace, so it matches whatever the list says.
-// A non-empty selector needs live namespace labels, so offline it matches
-// nothing.
+// union of the listed namespaces and the namespaces its selector picks. A list
+// that names the workload's namespace is enough. An empty selector picks every
+// namespace, whether it is {}, has an empty matchLabels or has an empty
+// matchExpressions. Any other selector needs live namespace labels, so offline
+// it adds nothing to the list. With no list and no selector the term applies
+// to the workload's own namespace.
 func matchesPodNamespace(term any, namespace string) bool {
-	selector := field(term, "namespaceSelector")
-	if match, ok := selector.(map[string]any); ok && len(match) == 0 {
+	namespaces := items(field(term, "namespaces"))
+	if slices.Contains(namespaces, any(namespace)) {
 		return true
 	}
-	namespaces := items(field(term, "namespaces"))
-	if len(namespaces) > 0 && !slices.Contains(namespaces, any(namespace)) {
-		return false
+	selector := field(term, "namespaceSelector")
+	if match, ok := selector.(map[string]any); ok && selectsEveryNamespace(match) {
+		return true
 	}
-	return selector == nil
+	return len(namespaces) == 0 && selector == nil
+}
+
+func selectsEveryNamespace(selector map[string]any) bool {
+	labels, _ := selector["matchLabels"].(map[string]any)
+	return len(labels) == 0 && len(items(selector["matchExpressions"])) == 0
 }
 
 func matchesPod(value any, labels map[string]any) bool {

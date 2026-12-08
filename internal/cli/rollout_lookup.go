@@ -31,7 +31,7 @@ type rolloutIndex map[rolloutKey]rolloutResource
 func checkRollout(binary, path string, restrictEgress bool, env, supply []string, r *report) {
 	var index rolloutIndex
 	if slices.ContainsFunc(r.Changes, func(row change) bool {
-		return row.workload != nil && (row.Action == created || hasRolloutTemplateChange(row))
+		return row.workload != nil && (row.Action != changed || hasRolloutTemplateChange(row))
 	}) || slices.ContainsFunc(r.rolloutOnly, hasRolloutTemplateChange) {
 		var err error
 		index, err = listRolloutResources(binary, path, restrictEgress, env, supply)

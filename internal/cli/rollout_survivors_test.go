@@ -61,25 +61,84 @@ func withObjectMetadata(object, metadata string) string {
 	return strings.Replace(object, `{"spec":`, `{"metadata":`+metadata+`,"spec":`, 1)
 }
 
-func TestRolloutDeletedWorkloadsGetNoHeldBackWarning(t *testing.T) {
-	// A deletion is not held back by a suspended owner or a disabled label in
-	// this report. The lookup only runs because another workload changed.
+// Flux does not prune while a Kustomization is suspended, and the disabled
+// reconcile label stops pruning too, so a deleted workload can stay running.
+func TestRolloutDeletedWorkloadsCanBeHeldBack(t *testing.T) {
 	old, next := rolloutTemplates("", `"containers":[{"name":"api","readinessProbe":{}}]`)
-	gone := withObjectMetadata(old, `{"labels":{"kustomize.toolkit.fluxcd.io/reconcile":"disabled"}}`)
-	lookup := `[{"kind":"Kustomization","metadata":{"name":"apps","namespace":"flux-system"},"spec":{"suspend":true}}]`
+	disabledLabel := withObjectMetadata(old, `{"labels":{"kustomize.toolkit.fluxcd.io/reconcile":"disabled"}}`)
+	disabledAnnotation := withObjectMetadata(old, `{"annotations":{"kustomize.toolkit.fluxcd.io/reconcile":"disabled"}}`)
+	const suspended = `[{"kind":"Kustomization","metadata":{"name":"apps","namespace":"flux-system"},"spec":{"suspend":true}}]`
+
+	t.Run("only deletions still read the owners", func(t *testing.T) {
+		got, _ := runRollout(t, rolloutDiff(rolloutRow("Deployment", "gone", "removed", old, "null")), flateResult{stdout: suspended})
+		require.Len(t, got.Rollout.Workloads, 1)
+		workload := got.Rollout.Workloads[0]
+		require.Equal(t, "deleted", workload.Action)
+		require.Equal(t, []string{"held-back-suspended"}, workload.codes())
+		require.Equal(t, "Held back: Kustomization `flux-system/apps` is suspended, so Flux will not delete this workload.", workload.Warnings[0].Message)
+		require.Equal(t, 1, got.Rollout.Summary["warnings"])
+	})
+
+	t.Run("disabled label and annotation", func(t *testing.T) {
+		for name, object := range map[string]string{"label": disabledLabel, "annotation": disabledAnnotation} {
+			t.Run(name, func(t *testing.T) {
+				got, _ := runRollout(t, rolloutDiff(rolloutRow("Deployment", "gone", "removed", object, "null")), flateResult{stdout: "[]"})
+				workload := got.Rollout.Workloads[0]
+				require.Equal(t, []string{"held-back-disabled"}, workload.codes())
+				require.Equal(t, "Held back: reconcile is disabled on this workload, so Flux will not delete it.", workload.Warnings[0].Message)
+			})
+		}
+	})
+
+	t.Run("a changed workload keeps the apply wording", func(t *testing.T) {
+		got, _ := runRollout(t, rolloutDiff(rolloutRow("Deployment", "api", "changed", old, next)), flateResult{stdout: suspended})
+		workload := got.Rollout.Workloads[0]
+		require.Equal(t, []string{"held-back-suspended"}, workload.codes())
+		require.Contains(t, workload.Warnings[0].Message, "so Flux will not apply this change.")
+	})
+
+	t.Run("a deletion under an active owner has no warning", func(t *testing.T) {
+		lookup := `[{"kind":"Kustomization","metadata":{"name":"apps","namespace":"flux-system"},"spec":{"suspend":false}}]`
+		got, _ := runRollout(t, rolloutDiff(rolloutRow("Deployment", "gone", "removed", old, "null")), flateResult{stdout: lookup})
+		require.Empty(t, got.Rollout.Workloads[0].Warnings)
+		require.Zero(t, got.Rollout.Summary["warnings"])
+	})
+
+	t.Run("deleted and changed together", func(t *testing.T) {
+		got, _ := runRollout(t, rolloutDiff(strings.Join([]string{
+			rolloutRow("Deployment", "gone", "removed", disabledLabel, "null"),
+			rolloutRow("Deployment", "api", "changed", old, next),
+		}, ",")), flateResult{stdout: suspended})
+		byName := map[string]rolloutTestWorkload{}
+		for _, workload := range got.Rollout.Workloads {
+			byName[workload.Name] = workload
+		}
+		require.Equal(t, []string{"held-back-disabled", "held-back-suspended"}, byName["gone"].codes())
+		require.Equal(t, []string{"held-back-suspended"}, byName["api"].codes())
+		require.Equal(t, 3, got.Rollout.Summary["warnings"])
+	})
+}
+
+func TestRolloutWarnedWorkloadsSortBeforeQuietOnesThenByName(t *testing.T) {
+	// A count sort would put zeta, with two warnings, before alpha, with one.
+	// The report only splits workloads with warnings from those without.
+	quiet, _ := rolloutTemplates("", `"containers":[{"name":"api","readinessProbe":{}}]`)
+	_, quietNext := rolloutTemplates("", `"containers":[{"name":"api","readinessProbe":{}}]`)
+	recreate, recreateNext := rolloutTemplates(`"strategy":{"type":"Recreate"},`, `"containers":[{"name":"api","readinessProbe":{}}]`)
+	twoWarnings := withObjectMetadata(recreateNext, `{"labels":{"kustomize.toolkit.fluxcd.io/reconcile":"disabled"}}`)
 	got, _ := runRollout(t, rolloutDiff(strings.Join([]string{
-		rolloutRow("Deployment", "gone", "removed", gone, "null"),
-		rolloutRow("Deployment", "api", "changed", old, next),
-	}, ",")), flateResult{stdout: lookup})
-	require.Len(t, got.Rollout.Workloads, 2)
-	byName := map[string]rolloutTestWorkload{}
+		rolloutRow("Deployment", "aaa", "changed", quiet, quietNext),
+		rolloutRow("Deployment", "zeta", "changed", recreate, twoWarnings),
+		rolloutRow("Deployment", "alpha", "changed", recreate, recreateNext),
+	}, ",")), flateResult{stdout: "[]"})
+	var order []string
+	counts := map[string]int{}
 	for _, workload := range got.Rollout.Workloads {
-		byName[workload.Name] = workload
+		order = append(order, workload.Name)
+		counts[workload.Name] = len(workload.Warnings)
 	}
-	require.Equal(t, "deleted", byName["gone"].Action)
-	require.Empty(t, byName["gone"].Warnings)
-	require.Equal(t, []string{"held-back-suspended"}, byName["api"].codes())
-	require.Equal(t, 1, got.Rollout.Summary["warnings"])
+	require.Equal(t, map[string]int{"aaa": 0, "alpha": 1, "zeta": 2}, counts)
+	require.Equal(t, []string{"alpha", "zeta", "aaa"}, order)
 }
 
 func TestRolloutNewAndDeletedWorkloadsShowTheirStrategy(t *testing.T) {

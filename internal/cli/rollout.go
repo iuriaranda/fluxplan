@@ -127,9 +127,7 @@ func (r *report) analyzeRollout(index rolloutIndex) {
 					workload.checkSurge(object, index)
 				}
 			}
-			if row.Action != deleted {
-				workload.checkHeldBack(row.Owner, object, index)
-			}
+			workload.checkHeldBack(row.Owner, object, index)
 			rollout.Summary.Warnings += len(workload.Warnings)
 			rollout.Workloads = append(rollout.Workloads, workload)
 		}
