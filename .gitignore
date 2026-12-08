@@ -1,3 +1,9 @@
 
 # Upstream clones used by plan checks
 .agents_source/
+
+# Go build and test output
+/fluxplan
+/dist/
+*.test
+coverage.out
