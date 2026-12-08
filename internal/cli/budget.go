@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"strings"
+	"unicode"
 )
 
 const (
@@ -31,15 +32,16 @@ type resourceDetail struct {
 func (limits commentLimits) fitReport(summary string, details []resourceDetail) (posted, full string) {
 	link := limits.reportLink()
 	full, _ = assembleReport(summary, details, -1, link)
+	if len(full) <= limits.bytes {
+		return full, full
+	}
 	if len(details) == 0 {
-		if len(summary) <= limits.bytes {
-			return full, full
-		}
 		return summary + fmt.Sprintf("\n_The summary exceeds the %d-byte comment budget. See %s._\n", limits.bytes, link), full
 	}
 
 	note := fmt.Sprintf("\n_Some diffs are shortened to keep the comment under %d bytes. The full report has every diff. See %s._\n", limits.bytes, link)
-	target := limits.bytes - commentMargin
+	omitted := "\n_The Details section was omitted to keep the comment short. See " + link + " for every diff._\n"
+	target := limits.bytes - max(commentMargin, len(note), len(omitted))
 	if len(summary) <= target {
 		for capBytes := maxDetailBytes; capBytes >= minDetailBytes; capBytes /= 2 {
 			if candidate, ok := fitDetails(summary, details, capBytes, target, limits.bytes, link, note); ok {
@@ -51,7 +53,16 @@ func (limits commentLimits) fitReport(summary string, details []resourceDetail) 
 		}
 	}
 
-	return summary + "\n_The Details section was omitted to keep the comment short. See " + link + " for every diff._\n", full
+	// Prefer the full notice, but never let it push a summary that fits over the budget.
+	for _, tail := range []string{omitted, "\n_Details omitted. See " + link + "._\n", "\n_Details omitted._\n"} {
+		if len(summary)+len(tail) <= limits.bytes {
+			return summary + tail, full
+		}
+	}
+	if len(summary) <= limits.bytes {
+		return summary, full
+	}
+	return summary + omitted, full
 }
 
 func fitDetails(summary string, details []resourceDetail, capBytes, target, budget int, link, note string) (string, bool) {
@@ -118,13 +129,80 @@ func clipMarkdown(body string, limit int) string {
 	return body[:end]
 }
 
-func (limits commentLimits) fitFailure(header, log string) (posted, full string) {
-	full = header + log
+func (limits commentLimits) fitFailure(header, output string) (posted, full string) {
+	full = header + fence(output, "")
 	if len(full) <= limits.bytes {
 		return full, full
 	}
 
-	note := "\n_Log truncated. The full output is in the full report._ See " + limits.reportLink() + ".\n"
-	logLimit := limits.bytes - len(header) - max(commentMargin, len(note))
-	return header + clipMarkdown(log, logLimit) + note, full
+	for _, note := range []string{
+		"\n_Log truncated. The full output is in the full report._ See " + limits.reportLink() + ".\n",
+		"\n_Log truncated._\n",
+	} {
+		if len(header)+len(note) > limits.bytes {
+			continue
+		}
+		if body, ok := headAndTail(output, limits.bytes-len(header)-len(note)); ok {
+			return header + body + note, full
+		}
+		return header + note, full
+	}
+	if len(header) <= limits.bytes {
+		return header, full
+	}
+	headline, _, _ := strings.Cut(header, "\n")
+	return clipBytes(headline+"\n", limits.bytes), full
+}
+
+// headAndTail fences the first and last lines of output, with a marker for the
+// lines in between. It fits in limit bytes or reports false.
+func headAndTail(output string, limit int) (string, bool) {
+	text := strings.TrimRightFunc(ansiEscape.ReplaceAllString(output, ""), unicode.IsSpace)
+	lines := strings.Split(text, "\n")
+	ticks := backticks(text, 3)
+	room := limit - (2*len(ticks) + 3)
+	// The marker is the same length for any count up to the total line count.
+	marker := func(omitted int) string {
+		if omitted == 1 {
+			return "… 1 line omitted …"
+		}
+		return fmt.Sprintf("… %d lines omitted …", omitted)
+	}
+	room -= len(marker(len(lines))) + 1
+	if room < 0 {
+		return "", false
+	}
+	headRoom := room / 3
+	head, used := 0, 0
+	for head < len(lines) && used+len(lines[head])+1 <= headRoom {
+		used += len(lines[head]) + 1
+		head++
+	}
+	tail, used := 0, 0
+	for tail < len(lines)-head && used+len(lines[len(lines)-1-tail])+1 <= room-headRoom {
+		used += len(lines[len(lines)-1-tail]) + 1
+		tail++
+	}
+	omitted := len(lines) - head - tail
+	if omitted <= 0 {
+		return "", false
+	}
+	kept := append(append(append([]string{}, lines[:head]...), marker(omitted)), lines[len(lines)-tail:]...)
+	body := fence(strings.Join(kept, "\n"), "")
+	return body, len(body) <= limit
+}
+
+// clipBytes cuts text to at most limit bytes without splitting a rune.
+func clipBytes(text string, limit int) string {
+	end := 0
+	for i := range text {
+		if i > limit {
+			break
+		}
+		end = i
+	}
+	if len(text) <= limit {
+		return text
+	}
+	return text[:end]
 }
