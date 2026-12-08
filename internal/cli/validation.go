@@ -21,6 +21,8 @@ const notPlainName = "resource kind/apiVersion is not a plain name"
 
 const couldNotParse = "resource could not be parsed"
 
+const mergeKeyRejected = "resource uses a YAML merge key"
+
 type validationOptions struct {
 	version   string
 	locations []string
@@ -129,6 +131,13 @@ func (report *validationReport) validateDocument(checker validator.Validator, fe
 	if doc.ShortTag() == "!!null" {
 		return nil
 	}
+	// Inside a List, kubeconform re-marshals each item with its merge keys
+	// applied, so a merge could change the kind it validates. Reject the
+	// document before anything is expanded.
+	if containsMergeKey(doc) {
+		report.reject(doc, mergeKeyRejected)
+		return nil
+	}
 	return report.validateNode(checker, fetcher, version, doc)
 }
 
@@ -187,8 +196,8 @@ func (report *validationReport) validateNode(checker validator.Validator, fetche
 	kind, apiVersion, err := kubeconformIdentity(raw)
 	if err != nil {
 		// kubeconform cannot convert the document, for example a ".inf" value.
-		// Once both exact keys are plain names, kubeconform cannot report a
-		// missing kind or apiVersion, so this is the only error left.
+		// It reported a missing kind only for a merge key such as a top-level
+		// `<<: {kind: ''}` after `kind:`, and merge keys are rejected above.
 		report.reject(doc, couldNotParse)
 		return nil
 	}

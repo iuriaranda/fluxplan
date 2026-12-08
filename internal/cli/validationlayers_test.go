@@ -38,14 +38,10 @@ func validThroughSignatureChecks(t *testing.T, doc string) bool {
 func TestVariantKeyScanRejectsWhatTheSignatureChecksAccept(t *testing.T) {
 	for _, tc := range []layerCase{
 		{"KIND beside exact kind", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: a}\nKIND: Service\n"},
-		{"merge of a mapping with KIND", "d: &d {KIND: Service}\n<<: *d\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: a}\n"},
-		{"merge sequence with KIND in the first mapping", "a: &a {KIND: Service}\nb: &b {x: 1}\n<<: [*a, *b]\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: a}\n"},
-		{"merge sequence with KIND in the second mapping", "a: &a {x: 1}\nb: &b {KIND: Service}\n<<: [*a, *b]\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: a}\n"},
 		{"alias key KIND", "k: &k KIND\napiVersion: v1\nkind: ConfigMap\n*k : Service\nmetadata: {name: a}\n"},
 		{"binary Kind key", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: a}\n!!binary S2luZA==: Service\n"},
 		{"long s apiVersion with the same value", "apiVersion: v1\nkind: ConfigMap\n\"apiver\u017Fion\": v1\nmetadata: {name: a}\n"},
 		{"Kelvin sign Kind with the same value", "apiVersion: v1\nkind: ConfigMap\n\"\u212Aind\": ConfigMap\nmetadata: {name: a}\n"},
-		{"merge nested past the depth limit", mergeChain(120)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require.True(t, validThroughSignatureChecks(t, tc.doc), "the Signature checks must accept this document")
@@ -54,12 +50,6 @@ func TestVariantKeyScanRejectsWhatTheSignatureChecksAccept(t *testing.T) {
 			require.Equal(t, 1, r.Invalid, "%+v", r)
 		})
 	}
-	t.Run("merge nested within the depth limit", func(t *testing.T) {
-		doc := mergeChain(5)
-		r := validationOptions{version: "1.35.0", locations: []string{"testdata/schemas"}}.validate(strings.NewReader(doc))
-		require.Equal(t, 1, r.Checked)
-		require.Zero(t, r.Invalid, "%+v", r)
-	})
 }
 
 // mergeChain builds a document whose header merges through n nested mappings
@@ -107,6 +97,8 @@ func TestSignatureChecksRejectWhatTheVariantKeyScanAccepts(t *testing.T) {
 	}
 }
 
+// kubeconform reads a merged key over the exact one, and the header does not.
+// Merge keys are rejected before either reading matters.
 func TestSignatureAgreementRejectsMergedExactIdentityKeys(t *testing.T) {
 	for _, tc := range []layerCase{
 		{"merge overrides exact kind", "apiVersion: v1\nkind: ConfigMap\n<<: {kind: ../../outside/evil}\nmetadata: {name: a}\n"},
@@ -122,7 +114,7 @@ func TestSignatureAgreementRejectsMergedExactIdentityKeys(t *testing.T) {
 			require.Equal(t, 2, r.Checked)
 			require.Equal(t, 1, r.Invalid, "%+v", r)
 			require.Len(t, r.Errors, 1)
-			require.Equal(t, notPlainName, r.Errors[0].Message)
+			require.Equal(t, "resource uses a YAML merge key", r.Errors[0].Message)
 		})
 	}
 }
