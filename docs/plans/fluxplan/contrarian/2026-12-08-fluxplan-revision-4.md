@@ -49,3 +49,7 @@ Answer from the sources: yes, if created and deleted Secrets must include chart-
 1. **GT-48:** widen the placeholder key pattern to the Kubernetes rule `[-._a-zA-Z0-9]+`.
 2. **SR-13:** discard or redact the identity call's stderr, and make parser errors report only the document index and kind.
 3. No simplification is proposed.
+
+## Addendum (2026-12-08, after Iuri's leftover decisions)
+
+Both proposed fixes are applied in the PRD (D4a, D4b). The verdict stays BUILD. Not a full re-run.

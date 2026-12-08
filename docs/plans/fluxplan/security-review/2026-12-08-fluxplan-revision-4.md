@@ -62,3 +62,7 @@ Revision 4 removes the reason for two of the three new findings from revision 3.
 
 - The PRD says live-mode Secret `deleted` comes from the inventories of the Flux Kustomizations and HelmReleases. Check that inventory entries carry the kind, and that the reference's choice to leave Secret deletions out was about reading Secret content, not about the inventory lacking them.
 - `--only-kinds` exists for `flate build` only (not for `flate diff` or `flate test`). Check that the PRD uses it only there.
+
+## Addendum (2026-12-08, after Iuri's leftover decisions)
+
+SR-13 is fixed in the PRD (D4b): stderr of the identity call is discarded or redacted, parse errors show only the document index and kind, and a canary test covers the success and failure paths. SR-13 status: fixed in PRD. The verdict stays PASS, with no open finding. Not a full re-run.

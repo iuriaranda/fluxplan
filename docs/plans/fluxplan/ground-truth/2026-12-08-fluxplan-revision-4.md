@@ -33,3 +33,7 @@ Unchanged and not re-run: all earlier VERIFIED claims that the PRD still makes (
 
 1. **GT-48:** use the Kubernetes key rule instead of the SR-11 pattern: `[-._a-zA-Z0-9]+`, and reject `.`, `..` and keys starting with `..`, as Kubernetes does. It keeps the security goal (no YAML structure characters such as `:`, `#`, newline or quotes) and accepts every valid key. Alternative: keep the strict pattern and document that keys with `-` or `.` are a render error.
 2. **GT-30:** nothing required.
+
+## Addendum (2026-12-08, after Iuri's leftover decisions)
+
+GT-48 is fixed in the PRD (D4a): placeholder keys use the Kubernetes rule `[-._a-zA-Z0-9]+`, not `.` or `..`, not starting with `..`, at most 253 characters. The 253 limit comes from `DNS1123SubdomainMaxLength` in the `IsConfigMapKey` function of kubernetes/apimachinery `pkg/util/validation/validation.go` (the same file the report cites). GT-48 verdict: fixed. Not a full re-run.
