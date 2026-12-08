@@ -18,13 +18,15 @@ func TestValidationAndRolloutShareTheCommentBudget(t *testing.T) {
 		fmt.Fprintf(&build, "---\n%s", strings.Replace(invalidConfigMap, "example", fmt.Sprintf("config-%02d", i), 1))
 	}
 	for _, tc := range []struct {
-		budget                   int
-		findings, rollouts       bool
-		findingsAtLeast, entries int
+		budget, findings, entries int
 	}{
-		{budget: 60000, findings: true, rollouts: true, findingsAtLeast: 20, entries: 20},
-		{budget: 9000, findings: true, rollouts: true, findingsAtLeast: 1, entries: 1},
-		{budget: 7000, findings: true, rollouts: true},
+		{budget: 60000, findings: 20, entries: 20},
+		// Validation takes its room first and keeps only the rollout counts
+		// reserved, so the smaller budgets show every finding that fits and
+		// the entries left over. Reserving the full 20-entry rollout up
+		// front would leave findings at 0 here.
+		{budget: 9000, findings: 20, entries: 16},
+		{budget: 7000, findings: 12, entries: 0},
 	} {
 		t.Run(fmt.Sprint(tc.budget), func(t *testing.T) {
 			repo := fixtureRepo(t)
@@ -38,8 +40,8 @@ func TestValidationAndRolloutShareTheCommentBudget(t *testing.T) {
 			full := readFile(t, filepath.Join(dir, "report-full.md"))
 			require.Contains(t, comment, "❌ 24 resources checked, 24 invalid, 0 skipped (no schema)")
 			require.Contains(t, comment, "### Rollout impact\n\n60 will roll")
-			require.GreaterOrEqual(t, strings.Count(comment, "- ConfigMap"), tc.findingsAtLeast)
-			require.GreaterOrEqual(t, strings.Count(comment, "- 🔄 Deployment"), tc.entries)
+			require.Equal(t, tc.findings, strings.Count(comment, "- ConfigMap"))
+			require.Equal(t, tc.entries, strings.Count(comment, "- 🔄 Deployment"))
 			require.Less(t, strings.Index(comment, "### Validation"), strings.Index(comment, "### Rendered diff"))
 			require.Less(t, strings.Index(comment, "### Rendered diff"), strings.Index(comment, "### Rollout impact"))
 			require.Less(t, strings.Index(comment, "### Rollout impact"), strings.Index(comment, "### Live checks"))

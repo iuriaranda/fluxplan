@@ -237,7 +237,7 @@ func TestRolloutHeldBack(t *testing.T) {
 		{"direct", "changed", suspended, "", "held-back-suspended"},
 		{"direct_helm", "changed", helm, "", "held-back-suspended"},
 		{"disabled_annotation", "changed", "", `"metadata":{"annotations":{"kustomize.toolkit.fluxcd.io/reconcile":"disabled"}},`, "held-back-disabled"},
-		{"deleted", "removed", suspended, "", ""},
+		{"deleted", "removed", suspended, "", "held-back-suspended"},
 		{"cycle", "changed", linked + "," + strings.Replace(helm, `"name":"chart"},"spec":{"suspend":true}`, `"name":"chart","labels":{"kustomize.toolkit.fluxcd.io/name":"apps","kustomize.toolkit.fluxcd.io/namespace":"flux-system"}}`, 1), "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -311,7 +311,7 @@ func TestRolloutLookupsAndSupply(t *testing.T) {
 	}{
 		{"workload", rolloutDiff(rolloutRow("Deployment", "api", "changed", old, next)), []string{"--base", "main"}, 1},
 		{"replicas only", rolloutDiff(rolloutRow("Deployment", "api", "changed", old, strings.Replace(old, `"spec":{`, `"spec":{"replicas":3,`, 1))), []string{"--base", "main"}, 0},
-		{"deleted only", rolloutDiff(rolloutRow("Deployment", "api", "removed", old, "null")), []string{"--base", "main"}, 0},
+		{"deleted only", rolloutDiff(rolloutRow("Deployment", "api", "removed", old, "null")), []string{"--base", "main"}, 1},
 		{"new", rolloutDiff(rolloutRow("Deployment", "api", "added", "null", next)), []string{"--base", "main"}, 1},
 		{"on delete", rolloutDiff(rolloutRow("DaemonSet", "api", "changed", strings.Replace(old, `"spec":{`, `"spec":{"updateStrategy":{"type":"OnDelete"},`, 1), strings.Replace(next, `"spec":{`, `"spec":{"updateStrategy":{"type":"OnDelete"},`, 1))), []string{"--base", "main"}, 1},
 		{"without workload", rolloutDiff(strings.Replace(rolloutRow("Deployment", "api", "changed", old, next), `"apps/v1"`, `"other/v1"`, 1)), []string{"--base", "main"}, 0},
