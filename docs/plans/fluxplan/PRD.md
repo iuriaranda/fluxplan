@@ -11,14 +11,14 @@ A pull request to a Flux GitOps repository changes manifests, but the reviewer c
 1. Validation of the rendered manifests.
 2. A diff of the rendered manifests: against the live cluster when the cluster is reachable (live mode), or against the base branch when it is not (offline mode).
 3. The resource changes and the projected cluster capacity.
-4. Workload rollouts and their likely impact: downtime expected, or HA at risk without a PodDisruptionBudget.
+4. Workload rollouts and their likely impact (downtime expected, surge blocked), plus a separate drain-safety note for PodDisruptionBudgets.
 
 The same command runs manually and prints the same report.
 
 ```mermaid
 flowchart LR
   PR[GitOps checkout<br/>PR merge commit] --> FP[fluxplan]
-  FLUX[flux binary] -->|build / diff| FP
+  FLUX[flux binary] -->|build| FP
   FLATE[flate binary] -->|build hr / test / diff| FP
   K8S[(Live cluster<br/>read + dry-run)] -.->|live mode only| FP
   FP --> C[comment.md<br/>posted comment]
@@ -32,7 +32,7 @@ Trust boundaries: the GitOps checkout is pull request content and is untrusted. 
 ## User Stories
 
 1. As a reviewer, I want one comment that lists every resource the pull request changes, with its action and owning Flux object, so that I can see the blast radius at a glance.
-2. As a reviewer, I want to know which workloads will roll and whether that means downtime (single replica or Recreate) or leaves an HA workload without a PodDisruptionBudget, so that I can judge the risk before merging.
+2. As a reviewer, I want to know which workloads will roll and whether that means downtime, so that I can judge the risk before merging, and see in a separate drain-safety note which HA workloads lack a PodDisruptionBudget.
 3. As a reviewer, I want to see whether the changed workloads fit on the cluster per node, including storage, so that a merge does not leave pods pending.
 4. As a maintainer of a repo without cluster access from CI (kubeboat), I want validation and a rendered diff against the base branch, with the live sections clearly marked as skipped, so that offline repos get the same report shape.
 5. As a developer, I want to run fluxplan locally with my own kubeconfig and get the same report as CI, so that I can check a change before pushing.
@@ -53,21 +53,31 @@ Each decision below was made by Iuri on 2026-12-08 unless marked "default".
 
 - **flux and flate are external binaries used for rendering and offline checks.** fluxplan shells out to `flux` for the recursive offline Kustomization build (`flux build kustomization --recursive --local-sources --dry-run`) and to `flate` for HelmRelease rendering (`flate build hr`), the offline render test (`flate test`) and the offline rendered diff against the base branch (`flate diff -o json`). The flux build and diff internals live under `internal/` and cannot be imported. flate is AGPL-3.0, so it must not be linked into the MIT code.
 - **The live diff is computed by fluxplan, natively.** There is one live-diff engine: fluxplan sends the rendered desired objects to the cluster as a client-go server-side dry-run apply and compares the returned object with the live object. fluxplan does not call `flux diff`. Deletions come from the Flux Kustomization inventory and the HelmRelease inventory, as in the reference.
+- **Renderer egress and environment (SR-3, Iuri 2026-12-08).** In CI, fluxplan passes `--restrict-egress` to flate, which blocks fetches to private, loopback, link-local and metadata addresses. flate's guard does not cover SSH git or a configured HTTP proxy. flux has no equivalent flag, so fluxplan compares the source URLs and kustomize remote bases in the pull request with the base branch and warns on new or changed remote sources. fluxplan runs flux and flate with a scrubbed environment that does not pass tokens through (for example `GITHUB_TOKEN` and the Actions runtime token).
 - **kubeconform is imported as a Go library** (`github.com/yannh/kubeconform/pkg/validator`, Apache-2.0), not run as a binary. Its maintainers describe the library API as not yet stable, so the version is pinned and upgrades are checked by tests.
 - **Everything else is native Go.** All other bash, Python, kubectl and yq logic from the reference is rewritten in Go: YAML handling, sanitizing, redaction, per-resource diffs, comment rendering, capacity and rollout analysis, and cluster access through client-go.
 - **Live diff uses server-side dry-run, with the apply semantics of the owning controller:**
   - **Kustomization-owned objects.** kustomize-controller applies with server-side apply and forced field ownership (`fluxcd/pkg/ssa` `dryRunApply` sets `client.ForceOwnership`). fluxplan's dry-run therefore sets `force=true`, with field manager `kustomize-controller`. Without it, the dry-run fails with a conflict wherever another manager owns a field, for example an HPA on `spec.replicas`.
   - **HelmRelease-owned objects, server-side apply.** Since Flux 2.8 (helm-controller with Helm 4), new releases use server-side apply, and an existing release uses it only when `spec.upgrade.serverSideApply: enabled` is set. fluxplan's dry-run then uses server-side apply with field manager `helm-controller` (helm-controller sets Helm's managed-fields manager to its controller name).
-  - **HelmRelease-owned objects, client-side apply.** Existing releases keep client-side apply while `spec.upgrade.serverSideApply` is `auto` (the default) and the release was installed with client-side apply. Helm records the method in its release storage, which is kept in Secrets that the CI identity cannot read. fluxplan therefore infers the method from the live object's `metadata.managedFields`: an `Apply` entry for manager `helm-controller` means server-side apply, and an `Update` entry means client-side apply. Client-side apply uses Helm's three-way merge against the previous release manifest, which is also in that Secret. fluxplan cannot reproduce it, so for client-side-apply releases, and when the method cannot be determined, fluxplan compares the desired and live objects directly and marks the live diff of that HelmRelease as **approximate**: a field that the chart removed may still be live and show as changed or unchanged instead of removed. None of the six HelmReleases in homelab sets `serverSideApply`, so existing homelab releases are likely on client-side apply (see open question O4).
+  - **HelmRelease-owned objects, client-side apply.** Existing releases keep client-side apply while `spec.upgrade.serverSideApply` is `auto` (the default) and the release was installed with client-side apply. Helm records the method in its release storage, which is kept in Secrets that the CI identity cannot read. fluxplan therefore infers the method from the live object's `metadata.managedFields`: an `Apply` entry for manager `helm-controller` means server-side apply, and an `Update` entry means client-side apply. Client-side apply uses Helm's three-way merge against the previous release manifest, which is also in that Secret. fluxplan cannot reproduce it, so for client-side-apply releases, and when the method cannot be determined, fluxplan compares the desired and live objects directly and marks the live diff of that HelmRelease as **approximate**: a field that the chart removed may still be live and show as changed or unchanged instead of removed. None of the six HelmReleases in homelab sets `serverSideApply`, so existing homelab releases are likely on client-side apply. **Decision (Iuri, 2026-12-08):** accept the approximate live diff for client-side-apply HelmReleases. The report marks it clearly as approximate, next to that HelmRelease.
   - The returned object is what the apiserver would store, so defaults are on both sides of the diff. The CI identity needs only read and dry-run rights, protected by the caller's dry-run-only admission policy.
-- **Secret, RBAC and admission policy objects are dropped** before any cluster call and before any output, as in the reference. The reference CI role cannot dry-run them, and it grants no access to core Secrets.
-- **Dropped Secrets are listed by identity only (review suggestion, proposed).** A dropped Secret still appears in the summary table by kind, namespace and name, with its owning Flux object. Its action is `created` or `deleted` when it is new in the rendered head or gone from it (or gone from the Flux inventory). Whether an existing Secret's content changed cannot be told without reading the Secret, which the CI identity cannot do, so it is shown as "present, content not compared". No Secret data or keys are shown.
+- **One dry-run-only client wrapper (SR-2, Iuri 2026-12-08).** Every request fluxplan sends to the cluster goes through one client wrapper. It allows only get, list and apply with `dryRun=All`. A unit test asserts that no request without dry-run is ever issued. The docs state that callers keep the dry-run-only admission policy, and that they can check it out of band. The write-denied probe stays out of scope.
+- **Render sandbox against file escapes (SR-1, Iuri 2026-12-08).** Before calling flux, fluxplan copies the checkout into a temporary sandbox and rejects the run as a render error if any kustomization in the tree references a path outside the repository root, if a symlink resolves outside it, or if any source uses a local path outside the root. The base-branch tree used for the offline diff gets the same check. flate already refuses paths that escape the tree. Tests use canary files outside the sandbox for each escape form: relative `../` paths, symlinks and generator env files. Copying alone is not a control, because relative paths can climb to `/`.
+- **Secret, RBAC and admission policy objects are dropped** before any cluster call, as in the reference. RBAC and admission policy objects are also left out of the report, apart from a count. Secrets are listed by name and action only, as below. The reference CI role cannot dry-run them, and it grants no access to core Secrets.
+- **Secrets are listed by name and action only (O5, Iuri 2026-12-08).** A Secret in the rendered output still appears in the summary table by kind, namespace and name, with its owning Flux object and an action. The action is `created` or `deleted` when the Secret is new in the rendered head or gone from it (or gone from the Flux inventory). For a Secret present on both sides, fluxplan compares the rendered Secret documents from the base and the head offline render. If they differ, the action is `changed`. If the renderers leave out Secret content (flate treats SOPS-encrypted keys as missing inputs), the action is "present, content not compared". No Secret data or keys are shown, and no per-Secret diff is shown. Secret objects are still dropped before any cluster call.
 
 ### Modes
 
 - **Live mode** runs when fluxplan can reach the cluster through the kubeconfig. It produces the live diff, capacity and live rollout facts.
 - **Offline mode** runs without cluster access. It produces validation and a rendered diff between the base branch and the pull request. The live sections (live diff, capacity, live rollout facts) appear in the report, clearly marked as skipped with the reason.
-- **Mode selection** is explicit (`--mode auto|live|offline`, default `auto`). In `auto`, fluxplan runs live mode if the kubeconfig connects, and offline mode otherwise. See open question O1 for how `auto` treats a configured but unreachable cluster.
+- **Mode selection** is explicit (`--mode auto|live|offline`, default `auto`). In `auto`, fluxplan runs live mode if the kubeconfig connects, and offline mode otherwise.
+- **Unreachable cluster falls back to offline (O1, Iuri 2026-12-08).** In `live` or `auto` mode, if the cluster cannot be reached, fluxplan produces an offline report instead of failing. The exit code follows the normal failure policy. The fallback is made visible in two ways:
+  - a prominent warning at the top of the comment, above the summary table, for example "⚠️ **Live check skipped:** could not reach the cluster at `<API server from kubeconfig>`. This report is offline only.";
+  - a step output `live-status` with values `ok`, `fallback` or `offline`, plus `live-status-reason`. A caller that wants the live check to be mandatory fails its job when `live-status` is `fallback`.
+- **Fallback implications.** A fallback is a degraded check: the live diff, capacity and live rollout facts are missing, while the job can still be green. The prominent warning and the output keep it from being silent. Two cases are distinguished:
+  - **Cluster unreachable** (network, timeout, DNS): fallback to offline.
+  - **Cluster reached but the live read is forbidden** (RBAC): this is a configuration error of the CI identity, not an outage. It is reported as a failure of the live sections, with the generic message plus `rbac-hint`, and is not silently turned into an offline report. It still follows the failure policy, so it does not change the exit code unless validation or rendering failed.
+  An attacker who can make the cluster unreachable, for example by breaking the tailnet path, can suppress the live sections. They cannot change the offline result, and the warning shows the downgrade.
 
 ### Validation
 
@@ -83,8 +93,11 @@ Each decision below was made by Iuri on 2026-12-08 unless marked "default".
 - **Layout (default).** The at-a-glance summary table comes first: every affected resource with action (created, changed, deleted), kind, namespace/name and owning Flux object (Kustomization or HelmRelease). Per-resource drill-down follows in collapsible `<details>` sections.
 - **Phone-readable (default).** Short lines, no wide code blocks, no Mermaid.
 - **Failed render.** If validation or rendering fails, the comment says so at the top, with the reason and a link to the logs. This replaces the caller-side "Render failed" fallback in the closed kubeboat PR.
+- **Fallback warning placement.** When the live check falls back to offline, the fallback warning is the first thing in the comment, above the summary table.
+- **Untrusted text is escaped (SR-4, Iuri 2026-12-08).** fluxplan escapes Markdown and HTML control characters in all pull-request-derived text (resource names, annotations, chart values, renderer logs), strips ANSI escapes, puts log excerpts in fenced blocks with a fence longer than any backtick run inside, and never emits raw HTML except the `<details>`/`<summary>` tags it generates itself.
 - **Comment posting is the caller's job.** fluxplan only writes Markdown and step outputs. The calling workflow posts the sticky comment.
 - **Secrets (default).** Secret values are always redacted in every output: comments, full report, JSON, logs and artifacts. Secret objects are dropped. SOPS `ENC[...]` values, age blocks and credential-like key/value pairs in logs and errors are redacted, as in the reference.
+- **Redaction limits (SR-5, Iuri 2026-12-08).** Redaction is best effort for plaintext credentials outside Secret objects, for example in ConfigMaps, container arguments or environment variables. A configurable list of key patterns extends redaction. The caller is advised to use short artifact retention (the reference used 14 days).
 
 ### Rollout impact
 
@@ -97,7 +110,7 @@ Each decision below was made by Iuri on 2026-12-08 unless marked "default".
 - **Surge blocked (new warning).** When a rollout relies on a surge pod, fluxplan warns if the surge pod cannot start next to the old one: a `ReadWriteOnce` or `ReadWriteOncePod` PVC (Multi-Attach), a `hostPort`, or required pod anti-affinity that leaves no other eligible node.
 - **Rollout availability is judged from the workload's own settings:** `maxUnavailable`, `maxSurge` and readiness probes. Without a readiness probe, Kubernetes treats a started container as ready, so the old pod can be stopped before the new one serves traffic. A rollout that relies on a surge pod without readiness probes is reported as a warning.
 - **DaemonSets and StatefulSets** are listed with their update strategy (`RollingUpdate` with its parameters, or `OnDelete`). A DaemonSet's default `RollingUpdate` has `maxUnavailable: 1` and `maxSurge: 0`, so each node's pod is replaced in place.
-- **Drain safety note (moved from rollout impact).** PodDisruptionBudgets do not gate Deployment or StatefulSet rollouts, which do not use the Eviction API. They matter for node drains. The report has a separate "Drain safety" note: an HA workload (more than 1 replica) without a PodDisruptionBudget, or with a PodDisruptionBudget that allows no disruptions, is listed there as a warning. This replaces the earlier "HA without a PodDisruptionBudget is a warning" under rollout impact.
+- **Drain safety note (moved from rollout impact).** PodDisruptionBudgets do not gate Deployment or StatefulSet rollouts, which do not use the Eviction API. They matter for node drains. The report has a separate "Drain safety" note: an HA workload (more than 1 replica) without a PodDisruptionBudget, or with a PodDisruptionBudget that allows no disruptions (`disruptionsAllowed: 0`), is listed there as a warning (O2, Iuri 2026-12-08). This replaces the earlier "HA without a PodDisruptionBudget is a warning" under rollout impact.
 - **Suspended owners.** Workloads whose owning Kustomization or HelmRelease is suspended, or that are marked reconcile-disabled, are reported as held back, as a warning (reference behaviour).
 
 ### Capacity
@@ -109,24 +122,28 @@ Each decision below was made by Iuri on 2026-12-08 unless marked "default".
 
 - **Exit non-zero only on validation errors or render errors.**
 - **Downtime, surge-blocked, drain-safety and capacity issues are warnings** in the report. They do not fail the run.
+- **A fallback from live to offline (O1) is a warning**, shown at the top of the comment and in the `live-status` output. It does not fail the run.
 
 ### Cluster access and auth
 
 - **The caller establishes cluster authentication and connectivity** before fluxplan runs (for homelab: Tailscale OIDC). fluxplan contains nothing auth-specific.
 - **The API server address comes from the kubeconfig.** There is no separate API server input.
 - **One `rbac-hint` input.** Optional site-specific advice, appended to the generic message when a live read is forbidden.
+- **Kubeconfig location (O3, Iuri 2026-12-08).** The kubeconfig must live outside the rendered tree. For the Docker container action, the runner mounts the workspace at `/github/workspace`, the runner temp directory at `/github/runner_temp`, and a temporary home at `/github/home`. The caller writes the kubeconfig under `/github/home/.kube/config` (host path `$RUNNER_TEMP/_github_home/.kube/config`) or under `/github/runner_temp`, never inside the workspace checkout, and passes its path through the `kubeconfig` input. Placement alone does not stop a kustomization from reading it with `../` paths, so the render sandbox (SR-1) is the control that rejects such references.
 
 ### Configuration and manual use
 
 - **Flags and environment variables only**, no config file. Each action input maps 1:1 to a flag and an environment variable.
+- **Step outputs.** fluxplan writes the paths of the posted comment, the full report and the JSON change records, the overall status, and `live-status` (`ok`, `fallback`, `offline`) with `live-status-reason`.
 - **Manual runs** print the posted comment Markdown to stdout by default. `--full` prints the full report. `-o json` prints the change records.
 - **Command shape (proposed):** a single main command, `fluxplan`, produces the whole report. The only subcommand is `fluxplan version`.
 
 ### Distribution
 
-- **Container image `ghcr.io/iuriaranda/fluxplan`**, linux amd64 and arm64, signed with keyless cosign. It contains fluxplan plus pinned `flux` and `flate`. It carries an AGPL-3.0 notice and a pointer to the flate source for the bundled flate version.
+- **Container image `ghcr.io/iuriaranda/fluxplan`**, linux amd64 and arm64, signed with keyless cosign. It contains fluxplan plus pinned `flux` and `flate`. It carries an AGPL-3.0 notice and a pointer to the flate source pinned to the exact bundled flate version or commit, and it includes flate's license text (SR-7, Iuri 2026-12-08).
 - **Standalone release binaries** of fluxplan for manual use, with checksums. Users bring their own `flux` and `flate`.
 - **Workflows call fluxplan through a Docker container action** in the fluxplan repo, whose `action.yml` pins the image by digest.
+- **Signature verification (SR-6, Iuri 2026-12-08).** The docs explain how to verify the image signature with `cosign verify` and the release workflow identity. Releases include build provenance attestations. A CI check confirms that the digest in `action.yml` matches a signed release.
 - **Renovate** manages versions: the action commit pin in consumers, the image digest in `action.yml`, the bundled flux and flate versions, and the schema catalog pin.
 - **Releases** use Semantic Versioning with `v` tags.
 
@@ -160,10 +177,16 @@ Each decision below was made by Iuri on 2026-12-08 unless marked "default".
 
 - Reference implementation: branch of iuriaranda/flux-ci-actions#1, head `b4c5b68`.
 
-### Open questions
+### Decisions on the open questions (Iuri, 2026-12-08 02:06)
 
-- **O1. `auto` mode when a cluster is configured but unreachable.** Proposed: if the kubeconfig names a cluster and the connection fails, report the live sections as failed (not skipped) and exit non-zero, because the caller asked for live results. If no kubeconfig is present, run offline mode. An explicit `--mode live` always fails when the cluster is unreachable.
-- **O2. HA workload with a PodDisruptionBudget that allows no disruptions** (`disruptionsAllowed: 0`, for example `minAvailable` equal to replicas). Proposed: list it in the drain-safety note as a warning, because a node drain would be blocked. It does not affect rollouts. (Corrected: the earlier wording said "a rollout would stall".)
-- **O3. Kubeconfig inside the container action.** A Docker container action sees the workspace, a temporary `/github/home` and the runner temp directory, but not the runner user's `~/.kube/config`. Proposed: the caller writes the kubeconfig under the runner temp directory or `/github/home`, never inside the GitOps checkout, and passes its path through the `kubeconfig` input.
-- **O4. HelmReleases on client-side apply.** None of the six HelmReleases in homelab sets `spec.upgrade.serverSideApply`, so existing releases are likely on client-side apply, and their live diff would be marked approximate. Proposed: accept the approximate live diff for those releases. The alternative is for homelab to set `spec.upgrade.serverSideApply: enabled`, which changes how Flux applies those releases and is a separate change.
-- **O5. Dropped Secrets listed by identity (review suggestion).** Proposed: adopt it as written in "Rendering and engines". It adds information without exposing Secret data.
+All open questions are closed.
+
+- **O1. Unreachable cluster in `live` or `auto` mode.** Decided: fall back to an offline report with a clear warning, not a failure. The warning is at the top of the comment, and the `live-status` output lets callers choose to fail. A cluster that is reached but forbids the live read is reported as a live-section failure, not as a fallback. See "Modes".
+- **O2. PDB allowing zero disruptions.** Decided: accept. It is a drain-safety warning. See "Rollout impact".
+- **O3. Kubeconfig location for the container action.** Decided: accept. The kubeconfig lives outside the rendered tree, under `/github/home` or `/github/runner_temp`. See "Cluster access and auth".
+- **O4. Client-side-apply HelmReleases.** Decided: accept the approximate live diff, clearly marked approximate. See "Rendering and engines".
+- **O5. Secrets listed by name and action.** Decided: accept. See "Rendering and engines".
+
+### Security review fixes (Iuri, 2026-12-08 02:06)
+
+All seven fixes from the [security review of 2026-12-08](security-review/2026-12-08-fluxplan.md) are applied as written: SR-1 render sandbox, SR-2 dry-run-only client wrapper, SR-3 renderer egress and environment, SR-4 Markdown escaping, SR-5 redaction limits, SR-6 signature verification, SR-7 AGPL source pointer.
