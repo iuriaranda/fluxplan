@@ -305,7 +305,6 @@ func TestValidationRejectsCaseVariantIdentityKeys(t *testing.T) {
 		{"lowercase apiversion", "apiversion: ../../outside\napiVersion: v1\nkind: evil\nmetadata: {name: a}\n"},
 		{"APIVERSION", "APIVERSION: ../../outside\napiVersion: v1\nkind: evil\nmetadata: {name: a}\n"},
 		{"long s apiversion", "\"apiver\u017Fion\": ../../outside\napiVersion: v1\nkind: evil\nmetadata: {name: a}\n"},
-		{"merge with KIND", "d: &d {KIND: ../../outside/evil}\n<<: *d\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: a}\n"},
 		{"binary kind key", "apiVersion: v1\nkind: ConfigMap\n!!binary a2luZA==: ../../outside/evil\nmetadata: {name: a}\n"},
 		{"alias key", "apiVersion: v1\n&a kind: ConfigMap\n*a : ../../outside/evil\nmetadata: {name: a}\n"},
 	} {
@@ -320,6 +319,16 @@ func TestValidationRejectsCaseVariantIdentityKeys(t *testing.T) {
 			require.Equal(t, "resource kind/apiVersion is not a plain name", r.Errors[0].Message)
 		})
 	}
+	t.Run("merge with KIND", func(t *testing.T) {
+		canary := newLoopbackCanary(t)
+		manifest := "d: &d {KIND: ../../outside/evil}\n<<: *d\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: a}\n"
+		r := validationOptions{version: "1.35.0", locations: []string{canary.schemas}}.validate(strings.NewReader(manifest))
+		require.Zero(t, canary.hits.Load(), "loopback canary requests")
+		require.Equal(t, 1, r.Checked)
+		require.Equal(t, 1, r.Invalid, "%+v", r)
+		require.Len(t, r.Errors, 1)
+		require.Equal(t, "resource uses a YAML merge key", r.Errors[0].Message)
+	})
 	t.Run("plain ConfigMap still validates", func(t *testing.T) {
 		canary := newLoopbackCanary(t)
 		r := validationOptions{version: "1.35.0", locations: []string{canary.schemas}}.validate(strings.NewReader(probeConfigMap))
