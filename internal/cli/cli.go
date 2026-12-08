@@ -34,8 +34,6 @@ func Run(args, env []string, stdout, stderr io.Writer) int {
 	}
 
 	validation := validationOptions{}
-	diagnostics := &redactingWriter{Writer: stderr, redact: defaultRedactor}
-	stderr = diagnostics
 	var flagOutput bytes.Buffer
 	flags := flag.NewFlagSet("fluxplan", flag.ContinueOnError)
 	flags.SetOutput(&flagOutput)
@@ -58,31 +56,13 @@ func Run(args, env []string, stdout, stderr io.Writer) int {
 		validation.locations = append(validation.locations, location)
 		return nil
 	})
-	var patterns []string
-	flags.Func("redact-key", "extra credential key suffix pattern (repeatable)", func(pattern string) error {
-		patterns = append(patterns, pattern)
-		return nil
-	})
 	parseErr := flags.Parse(args)
-	if value, ok := settings["FLUXPLAN_REDACT_KEYS"]; ok && len(patterns) == 0 {
-		for line := range strings.SplitSeq(value, "\n") {
-			if pattern := strings.TrimSpace(line); pattern != "" {
-				patterns = append(patterns, pattern)
-			}
-		}
-	}
-	redact, invalid := configuredRedactor(patterns)
-	if invalid != 0 {
-		_, _ = fmt.Fprintf(stderr, "fluxplan: --redact-key: invalid pattern %d\n", invalid)
-		return 2
-	}
-	diagnostics.redact = redact
 	if parseErr != nil {
 		_, _ = flagOutput.WriteTo(stderr)
 		return 2
 	}
 	if flags.NArg() != 0 {
-		_, _ = fmt.Fprintf(stderr, "fluxplan: unexpected argument %q\n", redact.text(flags.Arg(0)))
+		_, _ = fmt.Fprintf(stderr, "fluxplan: unexpected argument %q\n", flags.Arg(0))
 		return 2
 	}
 
@@ -163,7 +143,7 @@ func Run(args, env []string, stdout, stderr io.Writer) int {
 		result.Status = "partial"
 	}
 	warning := live.warning() + live.requiredFailure()
-	limits := commentLimits{bytes: max(0, *maxCommentBytes-len(warning)), reportURL: redact.text(*reportURL), redact: redact}
+	limits := commentLimits{bytes: max(0, *maxCommentBytes-len(warning)), reportURL: *reportURL}
 	comment, fullReport, err := checkRender(*flate, *path, *restrictEgress, env, stderr, &result, limits, validation)
 	rendered()
 	writeLiveOutputs(settings["GITHUB_OUTPUT"], live, stderr)
@@ -171,11 +151,8 @@ func Run(args, env []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "fluxplan: start flate: %v\n", err)
 		return 2
 	}
-	// Redact Markdown at the final output boundary. JSON is encoded only
-	// after redaction of its fields so quoted data and delimiters stay valid.
-	public := redact.report(result)
-	comment, fullReport = liveReports(comment, fullReport, public, warning, limits)
-	files, err := writeReports(*outputDir, comment, fullReport, public)
+	comment, fullReport = liveReports(comment, fullReport, result, warning, limits)
+	files, err := writeReports(*outputDir, comment, fullReport, result)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "fluxplan: write reports: %v\n", err)
 		return 2

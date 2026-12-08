@@ -195,7 +195,6 @@ func liveReports(comment, full string, result report, warning string, limits com
 			comment += section
 		}
 	}
-	comment, full = limits.redact.markdown(comment), limits.redact.markdown(full)
 	if warning != "" && len(comment) > limits.bytes {
 		comment = clipMarkdown(comment, limits.bytes)
 	}

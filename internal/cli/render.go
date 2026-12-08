@@ -10,7 +10,6 @@ import (
 )
 
 func renderReport(r report, limits commentLimits) (posted, full string) {
-	r = limits.redact.report(r)
 	var details []resourceDetail
 	var out strings.Builder
 	out.WriteString("## fluxplan report\n\nRender check: passed\n\n")
@@ -70,7 +69,7 @@ func renderReport(r report, limits commentLimits) (posted, full string) {
 			}
 			summary := actionLabel(row.Action) + " " + row.Kind + " " + resourceName(row.Namespace, row.Name)
 			fmt.Fprintf(&header, "<details>\n<summary>%s</summary>\n\n", summaryText(summary))
-			details = append(details, resourceDetail{header.String(), resourceDiff(row, limits.redact)})
+			details = append(details, resourceDetail{header.String(), resourceDiff(row)})
 		}
 	}
 	// Validation findings are failures, so they take their room first. The
@@ -87,7 +86,7 @@ func actionLabel(a action) string {
 	return map[action]string{created: "🟢", changed: "🟡", deleted: "🔴"}[a] + " " + string(a)
 }
 
-func resourceDiff(row change, redact *redactor) string {
+func resourceDiff(row change) string {
 	if row.Action != changed {
 		return fence(yamlValue(row.manifest, 0), "yaml")
 	}
@@ -95,10 +94,6 @@ func resourceDiff(row change, redact *redactor) string {
 	for _, e := range row.Edits {
 		path := shortPath(e.Path)
 		label := detailText(path)
-		if e.Change != "changed" && redact.credentialPath(e.Path) {
-			// Keep the generated change label separate from the credential key.
-			label = inlineCode(path)
-		}
 		switch e.Change {
 		case "added":
 			parts = append(parts, label+": added\n"+valueBlock(e.New, ""))

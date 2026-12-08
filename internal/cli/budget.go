@@ -16,7 +16,6 @@ const (
 type commentLimits struct {
 	bytes     int
 	reportURL string
-	redact    *redactor
 }
 
 func (limits commentLimits) reportLink() string {
