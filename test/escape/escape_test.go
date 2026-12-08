@@ -112,6 +112,17 @@ func TestFlateTreeConfinement(t *testing.T) {
 					require.Truef(t, exitCode > 0 && !stdoutHasCanary && !stderrHasCanary,
 						"flate %s exit code: %d; canary in stdout: %t; canary in stderr: %t",
 						command, exitCode, stdoutHasCanary, stderrHasCanary)
+					if form.symlink {
+						// flate 0.8.2 refuses every symlink, even one that points inside the
+						// tree, and says "file does not exist". It prints no confinement
+						// reason, so this form cannot tell a confinement rejection from a
+						// missing file. The in-tree control above pins that behaviour.
+						return
+					}
+					// A missing file also fails without leaking the canary, so require
+					// flate's own confinement reason (flate 0.8.2 prints "path escapes tree").
+					require.Containsf(t, stdout+stderr, "path escapes tree",
+						"flate %s failed without the confinement reason", command)
 				})
 			}
 		})
