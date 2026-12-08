@@ -44,3 +44,33 @@ pass "invalid tags are rejected"
 bash scripts/release-build.sh v0.1.0-rc.1 "$tmp/pre" >/dev/null
 [ -f "$tmp/pre/fluxplan_v0.1.0-rc.1_darwin_arm64.tar.gz" ] || fail "pre-release tag not built"
 pass "pre-release tags are accepted"
+
+# 5. Numeric pre-release identifiers must not have leading zeros.
+for bad in v1.2.3-01 v1.2.3-rc.01 v1.2.3-00; do
+  if bash scripts/release-build.sh "$bad" "$tmp/zero" >/dev/null 2>&1; then
+    fail "accepted tag with a leading zero in the pre-release: '$bad'"
+  fi
+done
+for good in v1.2.3-0 v1.2.3-rc.0 v1.2.3-0a v1.2.3-alpha.10; do
+  bash scripts/release-build.sh "$good" "$tmp/good" >/dev/null || fail "rejected valid pre-release tag '$good'"
+done
+pass "leading zeros in numeric pre-release identifiers are rejected"
+
+# 6. An untracked file does not change the archives (no VCS stamping).
+cp -r . "$tmp/copy"
+rm -rf "$tmp/copy/.git"
+cd "$tmp/copy"
+git init -q
+git -c user.email=t@example.com -c user.name=t add -A
+git -c user.email=t@example.com -c user.name=t commit -qm base
+bash scripts/release-build.sh v1.2.3 "$tmp/clean" >/dev/null
+echo untracked > "$tmp/copy/untracked.txt"
+bash scripts/release-build.sh v1.2.3 "$tmp/dirty" >/dev/null
+diff <(cd "$tmp/clean" && sha256sum *) <(cd "$tmp/dirty" && sha256sum *) >/dev/null || fail "an untracked file changed the archives"
+cd - >/dev/null
+pass "untracked files do not change the archives"
+
+# 7. The script header says it needs GNU tar and sha256sum.
+head -n 8 scripts/release-build.sh | grep -q "GNU tar" || fail "header does not mention GNU tar"
+head -n 8 scripts/release-build.sh | grep -q "sha256sum" || fail "header does not mention sha256sum"
+pass "header notes the GNU tar and sha256sum requirement"
