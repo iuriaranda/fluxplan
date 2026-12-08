@@ -41,13 +41,13 @@ func TestRenderFails(t *testing.T) {
 }
 
 func TestRenderFailureFormatsOutput(t *testing.T) {
-	fake := newFakeFlate(t, "\x1b[31merror\x1b[0m\n\x60\x60\x60\x60\n\x1b]0;title\x07details", "", 1)
+	fake := newFakeFlate(t, "\x1b[31mer\x01ror\x1b[0m\r\n\x60\x60\x60\n\x60\x60\x60\x60\n\x1b]0;title\x07de\u202etails\u2060\n\t</details>\n<script>alert(1)</script>\u009b0m\t\n\n", "", 1)
 	outputDir := t.TempDir()
 	var stdout, stderr bytes.Buffer
 	code := cli.Run([]string{"--path", fixtureRepo(t), "--output-dir", outputDir, "--flate", fake.path}, nil, &stdout, &stderr)
 
 	require.Equal(t, 1, code, stderr.String())
-	require.Equal(t, "## ❌ Render check failed\n\n\x60flate test\x60 exited 1.\n\n\x60\x60\x60\x60\x60\nerror\n\x60\x60\x60\x60\ndetails\n\x60\x60\x60\x60\x60\n",
+	require.Equal(t, "## ❌ Render check failed\n\n\x60flate test\x60 exited 1.\n\n\x60\x60\x60\x60\x60\nerror\n\x60\x60\x60\n\x60\x60\x60\x60\ndetails\n\t</details>\n<script>alert(1)</script>\t\n\n\x60\x60\x60\x60\x60\n",
 		readFile(t, filepath.Join(outputDir, "comment.md")))
 }
 

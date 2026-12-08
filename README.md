@@ -32,6 +32,11 @@ for `report-full.md` or `-o json` for `changes.json`. JSON output takes
 precedence when both options are set. When rendering fails, both Markdown
 reports start with the failure and its reason.
 
+Markdown reports strip ANSI escapes and invisible control characters from
+pull-request text. Text that could become Markdown, a link, or a mention is
+shown as inline code. Collapsible headings use escaped HTML text. YAML and
+renderer logs use fences longer than any backtick run in their content.
+
 Exit code `0` means success. Exit code `1` means rendering failed or flate's
 diff output was unreadable. Exit code `2` means a usage, renderer startup,
 or output error.

@@ -59,6 +59,7 @@ func scalar(value any) string {
 	case []any:
 		return "[]"
 	case string:
+		item = sanitize(item, true)
 		if item == "" || strings.TrimSpace(item) != item || strings.ContainsAny(item, ":#{}[]&*!|>%@`'\"\n\r\t") {
 			var buf bytes.Buffer
 			enc := json.NewEncoder(&buf)
@@ -79,7 +80,7 @@ func valueBlock(value any, prefix string) string {
 			return inlineCode(rendered) + "\n"
 		}
 		if utf8.RuneCountInString(rendered) < 160 {
-			return prefix + markdownText(rendered) + "\n"
+			return prefix + detailText(rendered) + "\n"
 		}
 	}
 	if prefix == "" {

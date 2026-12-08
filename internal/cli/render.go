@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"html"
+	"regexp"
 	"strings"
 	"unicode"
 )
@@ -27,14 +28,14 @@ func renderReport(r report) string {
 			for _, row := range r.Changes {
 				name := inlineCode(resourceName(row.Namespace, row.Name))
 				fmt.Fprintf(&out, "| %s | %s | %s | %s | %s |\n",
-					actionLabel(row.Action), cell(markdownText(row.Kind)), cell(name), cell(markdownText(row.Owner.label())), cell(markdownText(row.WhatChanged)))
+					actionLabel(row.Action), cell(plain(row.Kind)), cell(name), cell(plain(row.Owner.label())), cell(plain(row.WhatChanged)))
 			}
 		}
 		if len(r.Suppressed) > 0 {
 			out.WriteByte('\n')
 			for _, entry := range r.Suppressed {
 				fmt.Fprintf(&out, "⚠️ %d entries withheld for %s: %s\n", entry.Count,
-					cell(markdownText(entry.Parent.label())), cell(markdownText(entry.Reason)))
+					plain(entry.Parent.label()), plain(entry.Reason))
 			}
 		}
 	}
@@ -45,11 +46,11 @@ func renderReport(r report) string {
 		for i, row := range r.Changes {
 			label := row.Owner.label()
 			if i == 0 || label != lastOwner {
-				fmt.Fprintf(&out, "\n#### %s\n", markdownText(label))
+				fmt.Fprintf(&out, "\n#### %s\n", plain(label))
 				lastOwner = label
 			}
 			summary := actionLabel(row.Action) + " " + row.Kind + " " + resourceName(row.Namespace, row.Name)
-			fmt.Fprintf(&out, "<details>\n<summary>%s</summary>\n\n%s\n</details>\n", html.EscapeString(singleLine(summary)), resourceDiff(row))
+			fmt.Fprintf(&out, "<details>\n<summary>%s</summary>\n\n%s\n</details>\n", summaryText(summary), resourceDiff(row))
 		}
 	}
 	return out.String()
@@ -65,7 +66,7 @@ func resourceDiff(row change) string {
 	}
 	var parts []string
 	for _, e := range row.Edits {
-		label := markdownText(shortPath(e.Path))
+		label := detailText(shortPath(e.Path))
 		switch e.Change {
 		case "added":
 			parts = append(parts, label+": added\n"+valueBlock(e.New, ""))
@@ -78,17 +79,76 @@ func resourceDiff(row change) string {
 	return strings.Join(parts, "\n")
 }
 
-func singleLine(text string) string {
-	return strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(ansiEscape.ReplaceAllString(text, ""))
+var summaryTrigger = regexp.MustCompile(`[@#]|://|(?i:www)\.`)
+
+func summaryText(text string) string {
+	text = summaryTrigger.ReplaceAllStringFunc(sanitize(text, false), func(trigger string) string {
+		prefix := strings.TrimRight(trigger, "/.")
+		return prefix + "\u200b" + trigger[len(prefix):]
+	})
+	return strings.ReplaceAll(html.EscapeString(text), "\u200b", "&#8203;")
+}
+
+func sanitize(text string, multiline bool) string {
+	text = strings.ReplaceAll(ansiEscape.ReplaceAllString(text, ""), "\r\n", "\n")
+	return strings.Map(func(r rune) rune {
+		switch r {
+		case '\n', '\t':
+			if multiline {
+				return r
+			}
+			return ' '
+		case '\r':
+			if !multiline {
+				return ' '
+			}
+			return -1
+		case '\u061c', '\u200b', '\u200c', '\u200d', '\u200e', '\u200f', '\u2060', '\ufeff':
+			return -1
+		}
+		if unicode.IsControl(r) || (r >= '\u202a' && r <= '\u202e') || (r >= '\u2066' && r <= '\u2069') {
+			return -1
+		}
+		return r
+	}, text)
 }
 
 func cell(text string) string {
-	return strings.ReplaceAll(singleLine(text), "|", "\\|")
+	return strings.ReplaceAll(text, "|", "\\|")
 }
 
-func markdownText(text string) string {
-	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", "\\", "\\\\",
-		"*", "\\*", "_", "\\_", "[", "\\[", "]", "\\]", "`", "&#96;", "~", "\\~").Replace(singleLine(text))
+var shortcode = regexp.MustCompile(`:[A-Za-z0-9_+-]+:`)
+
+func plain(text string) string {
+	text = sanitize(text, false)
+	if safeText(text) {
+		return text
+	}
+	return inlineCode(text)
+}
+
+// Details can put untrusted text at the start of a block or list item.
+var blockMarker = regexp.MustCompile(`^(?:- |[0-9]{1,9}\. |[- ]+$)`)
+
+func detailText(text string) string {
+	rendered := plain(text)
+	if blockMarker.MatchString(rendered) {
+		return inlineCode(rendered)
+	}
+	return rendered
+}
+
+func safeText(text string) bool {
+	if text == "" || strings.HasPrefix(text, " ") || strings.HasSuffix(text, " ") ||
+		strings.Contains(text, "://") || strings.Contains(strings.ToLower(text), "www.") || shortcode.MatchString(text) {
+		return false
+	}
+	for _, r := range text {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune(" .,/:;-=\"'", r) {
+			return false
+		}
+	}
+	return true
 }
 
 func backticks(text string, minimum int) string {
@@ -105,7 +165,7 @@ func backticks(text string, minimum int) string {
 }
 
 func inlineCode(text string) string {
-	text = singleLine(text)
+	text = sanitize(text, false)
 	ticks := backticks(text, 1)
 	if strings.HasPrefix(text, "`") || strings.HasSuffix(text, "`") || (strings.HasPrefix(text, " ") && strings.HasSuffix(text, " ")) {
 		text = " " + text + " "
@@ -114,7 +174,10 @@ func inlineCode(text string) string {
 }
 
 func fence(text, language string) string {
-	text = ansiEscape.ReplaceAllString(text, "")
+	text = sanitize(text, true)
 	ticks := backticks(text, 3)
-	return ticks + language + "\n" + strings.TrimRightFunc(text, unicode.IsSpace) + "\n" + ticks + "\n"
+	if !strings.HasSuffix(text, "\n") {
+		text += "\n"
+	}
+	return ticks + language + "\n" + text + ticks + "\n"
 }
