@@ -194,7 +194,7 @@ parse error names only the document number. If listing Secrets fails, the
 report shows a warning above the summary table.
 
 In `changes.json`, `ok` means the requested checks completed, `partial` means
-a live read or Secret listing failed while the rest of the report completed, and `failed`
+a live read or Secret or rollout lookup failed while the rest of the report completed, and `failed`
 means the render check or offline diff failed. Both `ok` and `partial` exit
 with code 0. A `failed` report exits with code 1.
 
@@ -216,6 +216,60 @@ The base copy comes from `git archive`, so it leaves out paths marked
 `export-ignore` in `.gitattributes` and the contents of submodules. A Secret
 that only lives there shows as created, because it is missing from the base
 copy.
+
+## Rollout impact
+
+With `--base`, fluxplan checks the offline diff for Deployment, StatefulSet,
+and DaemonSet pod template changes. Fluxplan passes its own `--strip-attr` list
+to flate to omit Helm chart metadata while preserving checksum annotations
+for rollout analysis. A checksum-only change can trigger a rollout entry.
+The rendered diff table and details omit checksum annotations.
+
+The `--strip-attr` list still hides `helm.sh/chart`, `app.kubernetes.io/version`
+and `chart`. A change only to the pod-template `helm.sh/chart` label rolls the
+pods, but fluxplan does not report it: the diff shows no change and the rollout
+section has no entry.
+
+The section lists new and deleted workloads, rolling template changes, and
+template changes held by `OnDelete` or by a StatefulSet partition that covers
+every replica. Replica-only changes and updates to referenced ConfigMaps or
+Secrets leave the rollout section quiet when the pod template is unchanged.
+
+The report warns about Recreate Deployments, RollingUpdate Deployments that
+can take down all known replicas, and single-replica StatefulSets. When the
+manifest omits `spec.replicas`, the count is unknown offline and percentage
+limits are shown as configured. For rollouts that rely on a surge pod, the
+report checks exclusive PVC access modes, host ports, required pod
+anti-affinity, and missing readiness probes. A DaemonSet surge checks
+ReadWriteOncePod claims because both pods are on the same node.
+
+Anti-affinity warnings distinguish node-level separation
+(`kubernetes.io/hostname`) from other topology domains. A term must apply
+to the workload's namespace. Kubernetes applies a term to the union of
+`namespaces` and `namespaceSelector`, so an empty `namespaceSelector` matches
+all namespaces even when `namespaces` lists others. Non-empty selectors require
+live namespace labels and are skipped offline. The report also flags suspended
+Flux owners and reconcile-disabled workloads on new and changed workloads.
+Deleted workloads get no held-back warning.
+
+Each workload gets at most one warning per kind. Readiness and PVC warnings
+list up to three names, and host port warnings list up to five ports, with
+a count when more items are affected. Rollout warnings never fail the run.
+
+Fluxplan runs one extra
+`flate build --only-kinds=PersistentVolumeClaim,Kustomization,HelmRelease`
+against the head checkout when a workload is new or its pod template changed.
+Replica-only and deletion-only diffs skip that lookup. If the lookup fails,
+the report is partial and checks that only use the diff still run.
+
+Workloads with warnings appear first. The posted comment lists up to 20
+workloads and drops entries from the end to fit `--max-comment-bytes`, keeping
+the summary counts and an omission note. When the validation summary and the
+rendered diff table already use the whole budget, the comment keeps the counts
+and lists no entries, so the rollout section adds only a few hundred bytes. The
+table itself is never shortened, so a very large diff can still exceed the
+budget. The full report and JSON list up to 200 workloads. Summary counts cover
+all findings.
 
 ## Placeholder inputs
 

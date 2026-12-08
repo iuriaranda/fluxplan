@@ -313,6 +313,23 @@ func (r *redactor) report(input report) report {
 	out := input
 	out.Base = r.text(out.Base)
 	out.SecretWarning = r.text(out.SecretWarning)
+	out.RolloutWarning = r.text(out.RolloutWarning)
+	if out.Rollout != nil {
+		rollout := *out.Rollout
+		rollout.Workloads = slices.Clone(rollout.Workloads)
+		for i := range rollout.Workloads {
+			workload := &rollout.Workloads[i]
+			workload.Kind = r.text(workload.Kind)
+			workload.Namespace = r.text(workload.Namespace)
+			workload.Name = r.text(workload.Name)
+			workload.Owner = r.text(workload.Owner)
+			workload.Warnings = slices.Clone(workload.Warnings)
+			for j := range workload.Warnings {
+				workload.Warnings[j].Message = r.text(workload.Warnings[j].Message)
+			}
+		}
+		out.Rollout = &rollout
+	}
 	out.Placeholders = slices.Clone(out.Placeholders)
 	for i := range out.Placeholders {
 		ref := &out.Placeholders[i]

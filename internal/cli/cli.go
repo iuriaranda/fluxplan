@@ -258,6 +258,7 @@ func checkRender(binary, path string, restrictEgress bool, env []string, stderr 
 			failure := fmt.Sprintf("## ❌ Render check failed\n\nThe diff output could not be read: %s.\n", diffReadReason(err))
 			return failure, failure, nil
 		}
+		checkRollout(binary, path, restrictEgress, env, supply.files, result)
 		rows, err := renderSecretChanges(binary, path, basePath, baseErr, restrictEgress, env, supply.files)
 		if err != nil {
 			if result.Status == "ok" {

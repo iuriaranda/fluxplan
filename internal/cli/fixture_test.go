@@ -66,6 +66,7 @@ func fakeFlateSecrets(t *testing.T, repo string, render, diff, headSecrets, base
 
 type baseFlateResults struct {
 	test, suppliedTest flateResult
+	rollout            flateResult
 	suppliedDiff       *flateResult
 }
 
@@ -140,6 +141,10 @@ fi
 %[10]s
 ;;
 build)
+# The rollout lookup is also a -p build, so it is matched before validation.
+if [ "$4" = --only-kinds=PersistentVolumeClaim,Kustomization,HelmRelease ]; then
+%[14]s
+fi
 if [ "$2" = -p ]; then
 %[13]s
 fi
@@ -152,7 +157,7 @@ else
 fi
 ;;
 esac
-`, shellQuote(fake.argv), shellQuote(fake.env), shellQuote(fake.supplies), shellQuote(repo), base.suppliedTest.shell(), base.test.shell(), cases.String(), render.shell(), diffWithSupply.shell(), diff.shell(), headSecrets.shell(), baseSecrets.shell(), build.shell())
+`, shellQuote(fake.argv), shellQuote(fake.env), shellQuote(fake.supplies), shellQuote(repo), base.suppliedTest.shell(), base.test.shell(), cases.String(), render.shell(), diffWithSupply.shell(), diff.shell(), headSecrets.shell(), baseSecrets.shell(), build.shell(), base.rollout.shell())
 	require.NoError(t, os.WriteFile(fake.path, []byte(script), 0o755))
 	return fake
 }

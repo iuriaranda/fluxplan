@@ -46,15 +46,16 @@ func renderReport(r report, limits commentLimits) (posted, full string) {
 		if len(r.Changes) == 0 {
 			out.WriteString("No rendered changes. Kustomizations and HelmReleases render the same as the base branch.\n")
 		}
-		if len(r.Suppressed) > 0 {
-			out.WriteByte('\n')
-			for _, entry := range r.Suppressed {
-				fmt.Fprintf(&out, "⚠️ %d entries withheld for %s: %s\n", entry.Count,
-					plain(entry.Parent.label()), plain(entry.Reason))
-			}
+	}
+	if r.Base != "" && len(r.Suppressed) > 0 {
+		out.WriteByte('\n')
+		for _, entry := range r.Suppressed {
+			fmt.Fprintf(&out, "⚠️ %d entries withheld for %s: %s\n", entry.Count,
+				plain(entry.Parent.label()), plain(entry.Reason))
 		}
 	}
-	out.WriteString(r.Live.markdown())
+	summary := out.String()
+	live := r.Live.markdown()
 	if len(r.Changes) > 0 {
 		var lastOwner string
 		for _, row := range r.Changes {
@@ -72,10 +73,14 @@ func renderReport(r report, limits commentLimits) (posted, full string) {
 			details = append(details, resourceDetail{header.String(), resourceDiff(row, limits.redact)})
 		}
 	}
-	summary := out.String()
-	validation, commentFindings, fullFindings := renderValidation(r.Validation, limits.bytes-len(summary))
+	// Validation findings are failures, so they take their room first. The
+	// shortest rollout section stays reserved for the rollout counts.
+	validation, commentFindings, fullFindings := renderValidation(r.Validation, limits.bytes-len(summary)-len(live)-len(renderRollout(r, 0)))
 	prefix, suffix := summary[:validationAt]+validation, summary[validationAt:]
-	return limits.fitReport(prefix+commentFindings+suffix, prefix+fullFindings+suffix, details)
+	room := limits.bytes - len(prefix) - len(commentFindings) - len(suffix) - len(live)
+	postedSummary := prefix + commentFindings + suffix + fitRollout(r, room) + live
+	fullSummary := prefix + fullFindings + suffix + renderRollout(r, rolloutFullLimit) + live
+	return limits.fitReport(postedSummary, fullSummary, details)
 }
 
 func actionLabel(a action) string {

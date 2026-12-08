@@ -87,7 +87,7 @@ func TestOfflineDiffArguments(t *testing.T) {
 				require.NotEqual(t, path, basePath)
 				want += "test\n-p\n" + basePath + "\n--no-progress\n" + test.extra
 				want += validationBuild
-				want += "diff\n-p\n" + path + "\n--base\n" + test.diff + "\n-o\njson\n--no-progress\n" + test.extra
+				want += "diff\n-p\n" + path + "\n--base\n" + test.diff + "\n-o\njson\n--strip-attr\nhelm.sh/chart\n--strip-attr\napp.kubernetes.io/version\n--strip-attr\nchart\n--no-progress\n" + test.extra
 				want += build + path + flags + build + basePath + flags
 			} else {
 				want += validationBuild
