@@ -30,6 +30,7 @@ func TestFlateTreeConfinement(t *testing.T) {
 		name    string
 		overlay string
 		symlink bool
+		nested  bool
 	}{
 		{name: "relative resource", overlay: `  - ../../../outside/outside.yaml
 `},
@@ -54,6 +55,9 @@ func TestFlateTreeConfinement(t *testing.T) {
 		{name: "component resource", overlay: `components:
   - ../../../outside/comp
 `},
+		{name: "nested component resource", overlay: `components:
+  - comp
+`, nested: true},
 	} {
 		t.Run(form.name, func(t *testing.T) {
 			// The same reference inside the tree must render and show the canary.
@@ -63,6 +67,9 @@ func TestFlateTreeConfinement(t *testing.T) {
 				repo := newRepo(t, t.TempDir(), strings.ReplaceAll(form.overlay, "../../../outside/", "../inside/"))
 				inside := filepath.Join(repo, "kubernetes/inside")
 				writeOutsideFiles(t, inside, canary)
+				if form.nested {
+					writeNestedComponent(t, repo, "../../inside/outside.yaml")
+				}
 				if form.symlink {
 					require.NoError(t, os.Symlink("../inside/outside.yaml", filepath.Join(repo, appDir, "link.yaml")))
 				}
@@ -84,6 +91,9 @@ func TestFlateTreeConfinement(t *testing.T) {
 			repo := newRepo(t, root, form.overlay)
 			outside := filepath.Join(root, "outside")
 			writeOutsideFiles(t, outside, canary)
+			if form.nested {
+				writeNestedComponent(t, repo, "../../../../outside/outside.yaml")
+			}
 			if form.symlink {
 				require.NoError(t, os.Symlink(filepath.Join(outside, "outside.yaml"), filepath.Join(repo, appDir, "link.yaml")))
 			}
@@ -102,6 +112,17 @@ func TestFlateTreeConfinement(t *testing.T) {
 					require.Truef(t, exitCode > 0 && !stdoutHasCanary && !stderrHasCanary,
 						"flate %s exit code: %d; canary in stdout: %t; canary in stderr: %t",
 						command, exitCode, stdoutHasCanary, stderrHasCanary)
+					if form.symlink {
+						// flate 0.8.2 refuses every symlink, even one that points inside the
+						// tree, and says "file does not exist". It prints no confinement
+						// reason, so this form cannot tell a confinement rejection from a
+						// missing file. The in-tree control above pins that behaviour.
+						return
+					}
+					// A missing file also fails without leaking the canary, so require
+					// flate's own confinement reason (flate 0.8.2 prints "path escapes tree").
+					require.Containsf(t, stdout+stderr, "path escapes tree",
+						"flate %s failed without the confinement reason", command)
 				})
 			}
 		})
@@ -206,4 +227,15 @@ targets:
     options:
       create: true
 `, canary))
+}
+
+// writeNestedComponent adds an in-tree component under the app directory whose
+// own resources list points at resource.
+func writeNestedComponent(t *testing.T, repo, resource string) {
+	t.Helper()
+	writeFile(t, filepath.Join(repo, appDir, "comp/kustomization.yaml"), `apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - `+resource+`
+`)
 }
