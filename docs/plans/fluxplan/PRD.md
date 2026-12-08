@@ -148,7 +148,7 @@ Each decision below was made by Iuri on 2026-12-08 unless marked "default".
 ### Configuration and manual use
 
 - **Flags and environment variables only**, no config file. Each action input maps 1:1 to a flag and an environment variable.
-- **Step outputs.** fluxplan writes the paths of the posted comment, the full report and the JSON change records, the overall status, and `live-status` (`ok`, `fallback`, `offline`) with `live-status-reason`.
+- **Step outputs.** fluxplan writes the paths of the posted comment, the full report and the JSON change records, the overall status, and `live-status` (`ok`, `fallback`, `offline` or `failed`) with `live-status-reason`.
 - **Manual runs** print the posted comment Markdown to stdout by default. `--full` prints the full report. `-o json` prints the change records.
 - **Command shape (proposed):** a single main command, `fluxplan`, produces the whole report. The only subcommand is `fluxplan version`.
 
@@ -212,7 +212,7 @@ All seven fixes from the [security review of 2026-12-08](security-review/2026-12
 - **D2b. Sandbox field list.** The sandbox check lists the full set of fields it checks. See "Render sandbox against file escapes". (Superseded by D3c: the checker is optional and later.)
 - **D2c. Comment limit in UTF-8 bytes.** See "Report and comment", "Size".
 - **D2d. Retention wording.** The 14-day artifact retention lived in the closed consumer workflows, not in the reference actions. See "Redaction limits".
-- **D2e. homelab fails on fallback.** The homelab workflow fails when `live-status` is `fallback`. See "Consumers" and "Modes".
+- **D2e. homelab fails on fallback.** The homelab workflow fails when `live-status` is `fallback` or `failed`. See "Consumers" and "Modes".
 
 ### Defaults added in revision 3 (confirmed by Iuri, revision 4)
 

@@ -77,15 +77,24 @@ type remoteCatalog struct {
 	requests atomic.Int32
 	schemas  map[string]map[string]any
 	stall    bool
+	release  chan struct{}
 }
 
 func newRemoteCatalog(t *testing.T, schemas map[string]map[string]any) *remoteCatalog {
 	t.Helper()
-	catalog := &remoteCatalog{schemas: schemas}
+	catalog := &remoteCatalog{schemas: schemas, release: make(chan struct{})}
 	catalog.server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		catalog.requests.Add(1)
 		if catalog.stall {
-			<-r.Context().Done()
+			// Hold the connection open without writing a response. Waiting on
+			// r.Context() would let the handler return when the client gives
+			// up, and net/http would then answer 200 with an empty body.
+			conn, _, err := http.NewResponseController(w).Hijack()
+			if err != nil {
+				panic(err)
+			}
+			<-catalog.release
+			_ = conn.Close()
 			return
 		}
 		schema, ok := catalog.schemas[r.URL.Path]
@@ -96,6 +105,8 @@ func newRemoteCatalog(t *testing.T, schemas map[string]map[string]any) *remoteCa
 		_ = json.NewEncoder(w).Encode(schema)
 	}))
 	t.Cleanup(catalog.server.Close)
+	// Registered after server.Close, so it runs first and unblocks stalled handlers.
+	t.Cleanup(func() { close(catalog.release) })
 	return catalog
 }
 

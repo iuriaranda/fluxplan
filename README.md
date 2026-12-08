@@ -195,7 +195,8 @@ report shows a warning above the summary table.
 
 In `changes.json`, `ok` means the requested checks completed, `partial` means
 a live read or Secret or rollout lookup failed while the rest of the report completed, and `failed`
-means the render check or offline diff failed. Both `ok` and `partial` exit
+means the render check or offline diff failed, validation failed,
+or an explicit `--mode live` could not reach the cluster. Both `ok` and `partial` exit
 with code 0. A `failed` report exits with code 1.
 
 The base copy is capped at 512 MiB of regular file data and 100,000 archive

@@ -91,3 +91,25 @@ func TestGuardOpaqueRequest(t *testing.T) {
 	require.ErrorIs(t, err, cluster.ErrBlocked)
 	require.Zero(t, inner.calls)
 }
+
+func TestGuardBlocksSecretPathsWithDotSegmentsAndDoubleSlashes(t *testing.T) {
+	for _, target := range []string{
+		"/api/v1/./secrets",
+		"/api/v1/../v1/secrets",
+		"/api//v1//secrets",
+		"/api/v1//secrets",
+		"/api/v1/namespaces/../secrets",
+		"/api/v1/watch/./secrets",
+		"/api/v1/namespaces/ns/./secrets/name",
+		"//api/v1/secrets",
+	} {
+		t.Run(target, func(t *testing.T) {
+			req := httptest.NewRequest("GET", "http://127.0.0.1"+target, nil)
+			require.Equal(t, target, req.URL.Path, "the request must keep the unnormalized path")
+			inner := &countingTransport{}
+			_, err := cluster.Guard(inner).RoundTrip(req)
+			require.ErrorIs(t, err, cluster.ErrBlocked)
+			require.Zero(t, inner.calls)
+		})
+	}
+}
