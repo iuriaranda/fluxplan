@@ -13,7 +13,7 @@ var ansiEscape = regexp.MustCompile(`(?:\x1b\[|\x{009b})[0-?]*[ -/]*[@-~]|(?:\x1
 
 func failureReport(command string, code int, output string, limits commentLimits) (posted, full string) {
 	header := fmt.Sprintf("## ❌ Render check failed\n\n`%s` exited %d.\n\n", command, code)
-	return limits.fitFailure(header, output)
+	return limits.fitFailure(header, limits.redact.text(ansiEscape.ReplaceAllString(output, "")))
 }
 
 type reportFiles struct {
