@@ -3,10 +3,12 @@ package cli
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -16,8 +18,23 @@ import (
 )
 
 func TestArchiveCommand(t *testing.T) {
-	cmd := archiveCommand("/repo", "--output=x", nil)
-	require.Equal(t, []string{"git", "-C", "/repo", "archive", "--format=tar", "--end-of-options", "--output=x"}, cmd.Args)
+	repo, env := baseTestRepo(t)
+	t.Setenv("TMPDIR", t.TempDir())
+	log := fakeBaseGit(t, nil)
+	_, cleanup, err := extractSecretBase(repo, "HEAD", env)
+	require.NoError(t, err)
+	t.Cleanup(cleanup)
+	argv, err := os.ReadFile(log)
+	require.NoError(t, err)
+	require.Contains(t, string(argv), "-C\n"+repo+"\narchive\n--format=tar\n--end-of-options\nHEAD\n")
+}
+
+func TestGitCommandUsesAllowlistedEnvironment(t *testing.T) {
+	env := []string{"PATH=/bin", "GIT_CONFIG_COUNT=1", "GITHUB_TOKEN=canary", "LC_ALL=C"}
+	for _, operation := range []string{"rev-parse", "archive", "init"} {
+		cmd := gitCommand(t.Context(), "/repo", env, operation)
+		require.Equal(t, []string{"PATH=/bin", "LC_ALL=C"}, cmd.Env)
+	}
 }
 
 func baseTestRepo(t *testing.T) (string, []string) {
@@ -53,6 +70,26 @@ func fakeBaseGit(t *testing.T, archive []byte) string {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o700))
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return log
+}
+
+func TestExtractSecretBaseHonorsRunCancellation(t *testing.T) {
+	repo, env := baseTestRepo(t)
+	t.Setenv("TMPDIR", t.TempDir())
+	log := fakeBaseGit(t, nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	previous := activeRun.Swap(&renderRun{ctx: ctx, enableSignals: func() {}})
+	t.Cleanup(func() { activeRun.Store(previous) })
+
+	_, cleanup, err := extractSecretBase(repo, "HEAD", env)
+	if cleanup != nil {
+		t.Cleanup(func() {
+			activeRun.Store(previous)
+			cleanup()
+		})
+	}
+	require.EqualError(t, err, "could not read the base revision")
+	require.NoFileExists(t, log)
 }
 
 func TestExtractSecretBaseRejectsOption(t *testing.T) {
@@ -216,11 +253,13 @@ func TestExtractSecretBaseSweepsStaleDirectories(t *testing.T) {
 	root, target := t.TempDir(), t.TempDir()
 	t.Setenv("TMPDIR", root)
 	stale := filepath.Join(root, "fluxplan-base-old")
+	stalePlaceholder := filepath.Join(root, "fluxplan-placeholder-old")
+	freshPlaceholder := filepath.Join(root, "fluxplan-placeholder-fresh")
 	fresh := filepath.Join(root, "fluxplan-base-fresh")
 	unrelated := filepath.Join(root, "unrelated")
 	file := filepath.Join(root, "fluxplan-base-file")
 	link := filepath.Join(root, "fluxplan-base-link")
-	for _, dir := range []string{stale, fresh, unrelated} {
+	for _, dir := range []string{stale, fresh, unrelated, stalePlaceholder, freshPlaceholder} {
 		require.NoError(t, os.Mkdir(dir, 0o700))
 	}
 	marker := filepath.Join(target, "marker")
@@ -231,8 +270,9 @@ func TestExtractSecretBaseSweepsStaleDirectories(t *testing.T) {
 	now := time.Now()
 	young := now.Add(-30 * time.Minute)
 	require.NoError(t, os.Chtimes(fresh, young, young))
+	require.NoError(t, os.Chtimes(freshPlaceholder, young, young))
 	old := now.Add(-2 * time.Hour)
-	for _, path := range []string{stale, unrelated, target, file} {
+	for _, path := range []string{stale, unrelated, target, file, stalePlaceholder} {
 		require.NoError(t, os.Chtimes(path, old, old))
 	}
 
@@ -241,6 +281,9 @@ func TestExtractSecretBaseSweepsStaleDirectories(t *testing.T) {
 	t.Cleanup(cleanup)
 	_, err = os.Lstat(stale)
 	require.ErrorIs(t, err, os.ErrNotExist)
+	_, err = os.Lstat(stalePlaceholder)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	require.DirExists(t, freshPlaceholder)
 	require.DirExists(t, fresh)
 	require.DirExists(t, unrelated)
 	require.FileExists(t, file)
@@ -248,6 +291,37 @@ func TestExtractSecretBaseSweepsStaleDirectories(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, os.ModeSymlink, info.Mode().Type())
 	require.FileExists(t, marker)
+}
+
+func TestSweepKeepsDirectoriesOwnedByAnotherUser(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, baseCopyPrefix+"foreign")
+	require.NoError(t, os.Mkdir(path, 0o700))
+	old := time.Now().Add(-2 * time.Hour)
+	require.NoError(t, os.Chtimes(path, old, old))
+	info, err := os.Lstat(path)
+	require.NoError(t, err)
+	owner := int(info.Sys().(*syscall.Stat_t).Uid)
+
+	sweepBaseCopiesForUID(root, owner^1)
+	require.DirExists(t, path)
+	sweepBaseCopiesForUID(root, owner)
+	require.NoDirExists(t, path)
+}
+
+func TestPlaceholderTempDirSweepsStaleBase(t *testing.T) {
+	repo, _ := baseTestRepo(t)
+	root := t.TempDir()
+	t.Setenv("TMPDIR", root)
+	path := filepath.Join(root, baseCopyPrefix+"old")
+	require.NoError(t, os.Mkdir(path, 0o700))
+	old := time.Now().Add(-2 * time.Hour)
+	require.NoError(t, os.Chtimes(path, old, old))
+
+	dir, err := placeholderTempDir(repo)
+	require.NoError(t, err)
+	t.Cleanup(func() { removeTrackedTempDir(dir) })
+	require.NoDirExists(t, path)
 }
 
 func TestWatchBaseCopy(t *testing.T) {
@@ -288,5 +362,128 @@ func TestWatchBaseCopyStop(t *testing.T) {
 		signals <- os.Interrupt
 		synctest.Wait()
 		require.False(t, called)
+	})
+}
+
+func TestWatchBaseCopyStopWaitsForExit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		signals := make(chan os.Signal, 1)
+		release := make(chan struct{})
+		exitStarted := make(chan struct{})
+		stop := watchBaseCopy(signals, func() {}, func(int) {
+			close(exitStarted)
+			<-release
+		})
+		signals <- syscall.SIGTERM
+		<-exitStarted
+		stopped := make(chan struct{})
+		go func() {
+			stop()
+			close(stopped)
+		}()
+		synctest.Wait()
+		select {
+		case <-stopped:
+			t.Error("stop returned while the exit callback was running")
+		default:
+		}
+		close(release)
+		<-stopped
+	})
+}
+
+func TestWatchRenderRunCancelsBeforeRemovingDirectoriesAndExiting(t *testing.T) {
+	repo, _ := baseTestRepo(t)
+	root := t.TempDir()
+	t.Setenv("TMPDIR", root)
+	base, err := privateTempDir(repo, baseCopyPrefix)
+	require.NoError(t, err)
+	supply, err := placeholderTempDir(repo)
+	require.NoError(t, err)
+	t.Cleanup(removeTrackedTempDirs)
+
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		signals := make(chan os.Signal, 1)
+		rendered := make(chan struct{})
+		var exitCode int
+		var baseErr, supplyErr error
+		stop := watchRenderRun(signals, cancel, rendered, func(code int) {
+			exitCode = code
+			_, baseErr = os.Lstat(base)
+			_, supplyErr = os.Lstat(supply)
+		})
+		defer stop()
+		var renderedOnce sync.Once
+		finishRender := func() { renderedOnce.Do(func() { close(rendered) }) }
+		defer finishRender()
+
+		signals <- syscall.SIGTERM
+		synctest.Wait()
+		require.ErrorIs(t, ctx.Err(), context.Canceled)
+		require.DirExists(t, base)
+		require.DirExists(t, supply)
+		require.Zero(t, exitCode)
+
+		finishRender()
+		synctest.Wait()
+		require.Equal(t, 143, exitCode)
+		require.ErrorIs(t, baseErr, os.ErrNotExist)
+		require.ErrorIs(t, supplyErr, os.ErrNotExist)
+	})
+}
+
+func TestTempDirCleanupUnregistersBaseAndPlaceholder(t *testing.T) {
+	repo, env := baseTestRepo(t)
+	root := t.TempDir()
+	t.Setenv("TMPDIR", root)
+	base, cleanup, err := extractSecretBase(repo, "HEAD", env)
+	require.NoError(t, err)
+	t.Cleanup(cleanup)
+	dir, err := placeholderTempDir(repo)
+	require.NoError(t, err)
+	supply := placeholderSupply{files: []string{filepath.Join(dir, "supply.yaml")}}
+	t.Cleanup(supply.cleanup)
+
+	cleanup()
+	supply.cleanup()
+	require.NoDirExists(t, base)
+	require.NoDirExists(t, dir)
+	tempDirs.Lock()
+	defer tempDirs.Unlock()
+	require.NotContains(t, tempDirs.paths, base)
+	require.NotContains(t, tempDirs.paths, dir)
+}
+
+func TestRenderRunWaitsForSignalCleanup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		signals := make(chan os.Signal, 1)
+		exiting := make(chan struct{})
+		release := make(chan struct{})
+		previous := runContext()
+		rendered, finish := startRenderRunWithSignals(signals, func(int) {
+			close(exiting)
+			<-release
+		})
+		ctx := runContext()
+		signals <- syscall.SIGTERM
+		<-ctx.Done()
+		returned := make(chan struct{})
+		go func() {
+			rendered()
+			close(returned)
+		}()
+		<-exiting
+		synctest.Wait()
+		select {
+		case <-returned:
+			t.Error("rendering returned before the signal watcher finished")
+		default:
+		}
+		close(release)
+		<-returned
+		finish()
+		require.Equal(t, previous, runContext())
 	})
 }

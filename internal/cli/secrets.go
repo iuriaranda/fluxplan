@@ -8,11 +8,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"strings"
-	"sync"
-	"syscall"
 )
 
 var maxBaseBytes int64 = 512 << 20
@@ -115,15 +112,7 @@ func renderSecretChanges(binary, path, base string, restrictEgress bool, env, su
 	if err != nil {
 		return nil, err
 	}
-	cleanup = sync.OnceFunc(cleanup)
-	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
-	stop := watchBaseCopy(signals, cleanup, os.Exit)
-	defer func() {
-		cleanup()
-		signal.Stop(signals)
-		stop()
-	}()
+	defer cleanup()
 	head, err := listSecrets(binary, path, restrictEgress, env, supply)
 	if err != nil {
 		return nil, err
@@ -165,12 +154,8 @@ func extractSecretBase(path, base string, env []string) (string, func(), error) 
 	if strings.HasPrefix(base, "-") {
 		return "", nil, failure
 	}
-	git := func(dir string, args ...string) *exec.Cmd {
-		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
-		cmd.Env = flateEnv(env)
-		return cmd
-	}
-	location, err := git(path, "rev-parse", "--show-toplevel", "--show-prefix").Output()
+	ctx := runContext()
+	location, err := gitCommand(ctx, path, env, "rev-parse", "--show-toplevel", "--show-prefix").Output()
 	if err != nil {
 		return "", nil, failure
 	}
@@ -184,12 +169,12 @@ func extractSecretBase(path, base string, env []string) (string, func(), error) 
 	if err != nil {
 		return "", nil, failure
 	}
-	cleanup := func() { _ = os.RemoveAll(dir) }
+	cleanup := func() { removeTrackedTempDir(dir) }
 	if err := os.Chmod(dir, 0o700); err != nil {
 		cleanup()
 		return "", nil, failure
 	}
-	if err := unpackSecretBase(archiveCommand(root, base, env), dir); err != nil {
+	if err := unpackSecretBase(gitCommand(ctx, root, env, "archive", "--format=tar", "--end-of-options", base), dir); err != nil {
 		cleanup()
 		if errors.Is(err, errBaseTooLarge) {
 			return "", nil, &secretListError{"the base revision is too large to copy"}
@@ -197,7 +182,7 @@ func extractSecretBase(path, base string, env []string) (string, func(), error) 
 		return "", nil, failure
 	}
 	// flate resolves Flux paths from the git root, which an archive lacks.
-	if err := git(dir, "init", "-q", "--template=").Run(); err != nil {
+	if err := gitCommand(ctx, dir, env, "init", "-q", "--template=").Run(); err != nil {
 		cleanup()
 		return "", nil, failure
 	}
@@ -270,10 +255,4 @@ func writeBaseFile(path string, body io.Reader) error {
 
 func isSecretRow(row change) bool {
 	return row.Kind == "Secret" && row.APIVersion == "v1" && len(row.Edits) == 0 && row.manifest == nil
-}
-
-func archiveCommand(root, base string, env []string) *exec.Cmd {
-	cmd := exec.Command("git", "-C", root, "archive", "--format=tar", "--end-of-options", base)
-	cmd.Env = flateEnv(env)
-	return cmd
 }

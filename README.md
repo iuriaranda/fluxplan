@@ -75,11 +75,18 @@ means the render check or offline diff failed. Both `ok` and `partial` exit
 with code 0. A `failed` report exits with code 1.
 
 The base copy is capped at 512 MiB of regular file data and 100,000 archive
-entries. Exceeding either cap produces a Secret listing warning. If fluxplan
-receives SIGINT or SIGTERM while rendering with the base copy, it removes the
-copy and exits with code 130 or 143, respectively. Before creating a base
-copy, fluxplan removes `fluxplan-base-*` directories directly under the
-temporary root whose modification time is older than one hour.
+entries. Exceeding either cap produces a Secret listing warning.
+
+fluxplan handles SIGINT and SIGTERM during rendering only to clean up. It
+cancels its flate and git child processes, removes its temporary base copy
+and placeholder supply directories, and exits with code 130 or 143,
+respectively, without writing reports. Signals before the first temporary
+directory exists use the default behaviour.
+
+Before creating either temporary directory, fluxplan removes
+`fluxplan-base-*` and `fluxplan-placeholder-*` directories directly under
+the temporary root whose modification time is older than one hour. It only
+removes directories owned by the current user.
 
 The base copy comes from `git archive`, so it leaves out paths marked
 `export-ignore` in `.gitattributes` and the contents of submodules. A Secret
