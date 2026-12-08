@@ -81,6 +81,7 @@ type change struct {
 	WhatChanged string `json:"whatChanged"`
 	Edits       []edit `json:"edits"`
 	manifest    any
+	workload    *workloadPair
 }
 
 type report struct {
@@ -90,9 +91,14 @@ type report struct {
 	Changes    []change   `json:"changes"`
 	Suppressed []withheld `json:"suppressed"`
 
-	Placeholders  []placeholderRef  `json:"placeholders,omitempty"`
-	SecretWarning string            `json:"secretWarning,omitempty"`
-	Validation    *validationReport `json:"validation,omitempty"`
+	Placeholders   []placeholderRef  `json:"placeholders,omitempty"`
+	Rollout        *rolloutReport    `json:"rollout,omitempty"`
+	RolloutWarning string            `json:"rolloutWarning,omitempty"`
+	SecretWarning  string            `json:"secretWarning,omitempty"`
+	Validation     *validationReport `json:"validation,omitempty"`
+
+	// Rows filtered from the displayed diff can still have rollout findings.
+	rolloutOnly []change
 
 	// liveSectionWritten records that renderReport already wrote the
 	// "Live checks" section, so a failed-render report can add it once.
@@ -134,6 +140,9 @@ func readDiff(raw []byte, r *report) error {
 			if row.Owner.Kind == "" {
 				row.Owner.Kind = "Kustomization"
 			}
+			if isWorkload(row) {
+				row.workload = &workloadPair{cloneObject(item.Old), cloneObject(item.New)}
+			}
 			switch item.Status {
 			case "added":
 				row.Action, row.WhatChanged, row.manifest = created, "added", strip(item.New)
@@ -143,6 +152,9 @@ func readDiff(raw []byte, r *report) error {
 				row.Action = changed
 				row.Edits = edits(strip(item.Old), strip(item.New), "")
 				if len(row.Edits) == 0 {
+					if row.workload != nil {
+						r.rolloutOnly = append(r.rolloutOnly, row)
+					}
 					continue
 				}
 				row.WhatChanged = hint(row.Edits)

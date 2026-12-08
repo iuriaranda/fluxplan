@@ -43,3 +43,4 @@ jobs:
           go-version-file: go.mod
       - run: go install github.com/home-operations/flate/cmd/flate@${FLATE_VERSION}
       - run: FLATE_BIN="$(go env GOPATH)/bin/flate" go test -tags flate -count=1 ./test/...
+      - run: FLATE_BIN="$(go env GOPATH)/bin/flate" go test -tags flate -count=1 ./internal/cli -run '^TestFlateStripAttrDefaults$'
