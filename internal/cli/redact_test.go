@@ -559,3 +559,25 @@ func TestRedactionKeepsURLPasswordReferences(t *testing.T) {
 	requireRedacted(t, dir, stdout, stderr)
 	require.Contains(t, readFile(t, filepath.Join(dir, "report-full.md")), reference)
 }
+
+func TestRedactionExemptsOnlyExactURLPasswordReferences(t *testing.T) {
+	for _, tt := range []struct {
+		name, log, want string
+	}{
+		{"braced reference", "https://u:${POSTGRES_PASSWORD}@h", "https://u:${POSTGRES_PASSWORD}@h"},
+		{"braced short reference", "https://u:${X}@h", "https://u:${X}@h"},
+		{"uppercase unbraced reference", "https://u:$POSTGRES_PASSWORD@h", "https://u:$POSTGRES_PASSWORD@h"},
+		{"dollar then literal", "https://u:$ecretCANARY@h", "https://u:[redacted]@h"},
+		{"braced reference then literal", "https://u:${X}CANARYliteral@h", "https://u:[redacted]@h"},
+		{"unbraced reference then literal", "https://u:$POSTGRES_PASSWORD-CANARY@h", "https://u:[redacted]@h"},
+		{"empty braced reference", "https://u:${}CANARY@h", "https://u:[redacted]@h"},
+		{"bare dollar", "https://u:$@host/x", "https://u:[redacted]@host/x"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			code, dir, stdout, stderr := runRedaction(t, flateResult{stderr: tt.log, code: 7}, nil, nil)
+			require.Equal(t, 1, code, stderr)
+			requireRedacted(t, dir, stdout, stderr)
+			require.Contains(t, readFile(t, filepath.Join(dir, "report-full.md")), tt.want)
+		})
+	}
+}

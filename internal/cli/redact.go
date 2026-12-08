@@ -16,10 +16,14 @@ const keyPrefix = `[\w.-]*`
 
 var (
 	urlUserinfo = regexp.MustCompile(`(` + urlScheme + urlUserPrefix + `)[^/@?#\s"'<>\\]+(@)`)
-	ageBlock    = regexp.MustCompile(`(?s)-----BEGIN AGE ENCRYPTED FILE-----.*?(?:-----END AGE ENCRYPTED FILE-----|\z)`)
-	ageKey      = regexp.MustCompile(`AGE-SECRET-KEY-1[0-9A-Z]+`)
-	sopsValue   = regexp.MustCompile(`ENC\[[^\]]*\]|ENC\[[^\]\r\n]*`)
-	pemKey      = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\z)`)
+	// urlPasswordReference matches a URL password that is exactly a variable
+	// reference: ${NAME} with any case, or $NAME in upper case only, because an
+	// unbraced lower-case form such as $ecretPass cannot be told from a literal.
+	urlPasswordReference = regexp.MustCompile(`^(?:\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Z_][A-Z0-9_]*)$`)
+	ageBlock             = regexp.MustCompile(`(?s)-----BEGIN AGE ENCRYPTED FILE-----.*?(?:-----END AGE ENCRYPTED FILE-----|\z)`)
+	ageKey               = regexp.MustCompile(`AGE-SECRET-KEY-1[0-9A-Z]+`)
+	sopsValue            = regexp.MustCompile(`ENC\[[^\]]*\]|ENC\[[^\]\r\n]*`)
+	pemKey               = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\z)`)
 )
 
 var (
@@ -80,7 +84,8 @@ func (r *redactor) redactText(text string, markdown bool) string {
 	}
 	text = urlUserinfo.ReplaceAllStringFunc(text, func(match string) string {
 		parts := urlUserinfo.FindStringSubmatch(match)
-		if strings.HasPrefix(match[len(parts[1]):], "$") {
+		password := match[len(parts[1]) : len(match)-len(parts[2])]
+		if urlPasswordReference.MatchString(password) {
 			// A variable reference such as ${DB_PASSWORD} is not a credential.
 			return match
 		}
