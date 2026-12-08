@@ -14,6 +14,20 @@ Build with `go build ./cmd/fluxplan` and install flate on your PATH, or choose
 its executable with `--flate`. Run `./fluxplan --path ./gitops --base main --output-dir ./reports`
 to check a checkout. Run `./fluxplan version` to print the version.
 
+## Install a release binary
+
+Releases publish standalone binaries for Linux and macOS, on amd64 and arm64, with a `checksums.txt` file. Download the archive for your platform and the checksums from the [releases page](https://github.com/iuriaranda/fluxplan/releases), then verify and unpack it:
+
+```sh
+sha256sum -c checksums.txt --ignore-missing
+tar -xzf fluxplan_v1.2.3_linux_amd64.tar.gz
+./fluxplan_v1.2.3_linux_amd64/fluxplan version
+```
+
+On macOS use `shasum -a 256 -c checksums.txt --ignore-missing` instead of `sha256sum`. Replace the version and platform in the file name with yours.
+
+The release archives contain fluxplan only. Install `flate` yourself and put it on your PATH, or point `--flate` at it. `fluxplan version` prints the release tag, such as `v1.2.3`, or `dev` for a build from source.
+
 Flags override environment variables, which override defaults.
 
 | Flag | Environment variable | Default |
