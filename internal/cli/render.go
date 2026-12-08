@@ -7,7 +7,8 @@ import (
 	"unicode"
 )
 
-func renderReport(r report) string {
+func renderReport(r report, limits commentLimits) (posted, full string) {
+	var details []resourceDetail
 	var out strings.Builder
 	out.WriteString("## fluxplan report\n\nRender check: passed\n\n### Rendered diff\n\n")
 	if r.Base == "" {
@@ -40,19 +41,20 @@ func renderReport(r report) string {
 	}
 	out.WriteString("\n### Live checks\n\nSkipped: offline mode. The live diff, capacity and live rollout facts need cluster access.\n")
 	if len(r.Changes) > 0 {
-		out.WriteString("\n### Details\n")
 		var lastOwner string
 		for i, row := range r.Changes {
+			var header strings.Builder
 			label := row.Owner.label()
 			if i == 0 || label != lastOwner {
-				fmt.Fprintf(&out, "\n#### %s\n", markdownText(label))
+				fmt.Fprintf(&header, "\n#### %s\n", markdownText(label))
 				lastOwner = label
 			}
 			summary := actionLabel(row.Action) + " " + row.Kind + " " + resourceName(row.Namespace, row.Name)
-			fmt.Fprintf(&out, "<details>\n<summary>%s</summary>\n\n%s\n</details>\n", html.EscapeString(singleLine(summary)), resourceDiff(row))
+			fmt.Fprintf(&header, "<details>\n<summary>%s</summary>\n\n", html.EscapeString(singleLine(summary)))
+			details = append(details, resourceDetail{header.String(), resourceDiff(row)})
 		}
 	}
-	return out.String()
+	return limits.fitReport(out.String(), details)
 }
 
 func actionLabel(a action) string {
