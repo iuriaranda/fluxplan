@@ -28,6 +28,16 @@ type fakeFlate struct {
 
 func newFakeFlate(t *testing.T, stdout, stderr string, exitCode int) fakeFlate {
 	t.Helper()
+	return fakeFlateCommands(t, flateResult{stdout, stderr, exitCode}, flateResult{})
+}
+
+type flateResult struct {
+	stdout, stderr string
+	code           int
+}
+
+func fakeFlateCommands(t *testing.T, render, diff flateResult) fakeFlate {
+	t.Helper()
 	dir := t.TempDir()
 	fake := fakeFlate{
 		path: filepath.Join(dir, "flate"),
@@ -35,12 +45,22 @@ func newFakeFlate(t *testing.T, stdout, stderr string, exitCode int) fakeFlate {
 		env:  filepath.Join(dir, "env"),
 	}
 	script := fmt.Sprintf(`#!/bin/sh
-printf '%%s\n' "$@" > %s
-/usr/bin/env > %s
-printf '%%s' %s
-printf '%%s' %s >&2
-exit %d
-`, shellQuote(fake.argv), shellQuote(fake.env), shellQuote(stdout), shellQuote(stderr), exitCode)
+printf '%%s\n' "$@" >> %s
+{
+    /usr/bin/awk 'BEGIN { for (name in ENVIRON) print name }'
+    [ "$PATH" = /usr/bin:/bin ] && printf '%%s\n' PATH-matches
+    [ "$LC_ALL" = C ] && printf '%%s\n' LC_ALL-matches
+    [ "$https_proxy" = http://proxy.example ] && printf '%%s\n' https_proxy-matches
+} >> %s
+case "$1" in
+test)
+%s
+;;
+diff)
+%s
+;;
+esac
+`, shellQuote(fake.argv), shellQuote(fake.env), render.shell(), diff.shell())
 	require.NoError(t, os.WriteFile(fake.path, []byte(script), 0o755))
 	return fake
 }
@@ -54,4 +74,8 @@ func readFile(t *testing.T, path string) string {
 
 func shellQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
+}
+
+func (r flateResult) shell() string {
+	return fmt.Sprintf("printf '%%s' %s\nprintf '%%s' %s >&2\nexit %d", shellQuote(r.stdout), shellQuote(r.stderr), r.code)
 }

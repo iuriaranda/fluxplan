@@ -22,7 +22,7 @@ func TestRenderPasses(t *testing.T) {
 	comment := readFile(t, filepath.Join(outputDir, "comment.md"))
 	require.Contains(t, comment, "Render check: passed")
 	require.Equal(t, comment, readFile(t, filepath.Join(outputDir, "report-full.md")))
-	require.Equal(t, "{\"status\":\"ok\",\"changes\":[]}\n", readFile(t, filepath.Join(outputDir, "changes.json")))
+	require.Equal(t, "{\"status\":\"ok\",\"base\":\"\",\"changes\":[],\"suppressed\":[]}\n", readFile(t, filepath.Join(outputDir, "changes.json")))
 }
 
 func TestRenderFails(t *testing.T) {
@@ -37,7 +37,7 @@ func TestRenderFails(t *testing.T) {
 	require.Equal(t, "## ❌ Render check failed", headline)
 	require.Contains(t, comment, "\x60\x60\x60\nblocked resource\nmissing input\n\x60\x60\x60\n")
 	require.Equal(t, comment, readFile(t, filepath.Join(outputDir, "report-full.md")))
-	require.Equal(t, "{\"status\":\"failed\",\"changes\":[]}\n", readFile(t, filepath.Join(outputDir, "changes.json")))
+	require.Equal(t, "{\"status\":\"failed\",\"base\":\"\",\"changes\":[],\"suppressed\":[]}\n", readFile(t, filepath.Join(outputDir, "changes.json")))
 }
 
 func TestRenderFailureFormatsOutput(t *testing.T) {
@@ -47,7 +47,7 @@ func TestRenderFailureFormatsOutput(t *testing.T) {
 	code := cli.Run([]string{"--path", fixtureRepo(t), "--output-dir", outputDir, "--flate", fake.path}, nil, &stdout, &stderr)
 
 	require.Equal(t, 1, code, stderr.String())
-	require.Equal(t, "## ❌ Render check failed\n\n\x60\x60\x60\x60\x60\nerror\n\x60\x60\x60\x60\ndetails\n\x60\x60\x60\x60\x60\n",
+	require.Equal(t, "## ❌ Render check failed\n\n\x60flate test\x60 exited 1.\n\n\x60\x60\x60\x60\x60\nerror\n\x60\x60\x60\x60\ndetails\n\x60\x60\x60\x60\x60\n",
 		readFile(t, filepath.Join(outputDir, "comment.md")))
 }
 
@@ -102,7 +102,7 @@ func TestFlateEnvironmentIsScrubbed(t *testing.T) {
 	childEnv := strings.Split(readFile(t, fake.env), "\n")
 	for _, entry := range env[:3] {
 		key, _, _ := strings.Cut(entry, "=")
-		require.Truef(t, slices.Contains(childEnv, entry), "missing allowed environment entry %s", key)
+		require.Truef(t, slices.Contains(childEnv, key+"-matches"), "missing allowed environment entry %s", key)
 	}
 	for _, entry := range childEnv {
 		key, _, _ := strings.Cut(entry, "=")
@@ -178,6 +178,7 @@ func TestFlateCannotStart(t *testing.T) {
 			require.Equal(t, 2, code)
 			require.Contains(t, stderr.String(), "start flate")
 			require.NoDirExists(t, outputDir)
+			require.Empty(t, stdout.String())
 		})
 	}
 }
@@ -197,6 +198,9 @@ func TestUsageErrors(t *testing.T) {
 		want string
 	}{
 		{args: []string{"--bogus"}, want: "flag provided but not defined"},
+		{args: []string{"-o", "yaml"}, want: "output must be markdown or json"},
+		{env: []string{"FLUXPLAN_OUTPUT=yaml"}, want: "output must be markdown or json"},
+		{env: []string{"FLUXPLAN_FULL=maybe"}, want: "FLUXPLAN_FULL must be a boolean"},
 		{args: []string{"--path"}, want: "flag needs an argument"},
 		{args: []string{"--restrict-egress=maybe"}, want: "invalid boolean"},
 		{args: []string{"bogus"}, want: "unexpected argument"},

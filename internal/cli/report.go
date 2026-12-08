@@ -1,48 +1,45 @@
 package cli
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
-	"strings"
 )
 
 // Match CSI, terminal control strings, and other ESC sequences.
 var ansiEscape = regexp.MustCompile("\x1b(?:\\[[0-?]*[ -/]*[@-~]|\\][^\x07\x1b]*(?:\x07|\x1b\\\\)|[PX^_][^\x1b]*\x1b\\\\|[ -/]*[0-~])")
 
-func writeReports(dir, output string, failed bool) error {
+func failureReport(command string, code int, output string) string {
+	return fmt.Sprintf("## ❌ Render check failed\n\n`%s` exited %d.\n\n%s", command, code, fence(output, ""))
+}
+
+type reportFiles struct {
+	comment, full, changes []byte
+}
+
+func writeReports(dir, comment string, result report) (reportFiles, error) {
+	data, err := json.Marshal(result)
+	if err != nil {
+		return reportFiles{}, err
+	}
+	markdown := []byte(comment)
+	files := reportFiles{comment: markdown, full: markdown, changes: append(data, '\n')}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
+		return reportFiles{}, err
 	}
-	comment := "# fluxplan report\n\nRender check: passed\n"
-	status := "ok"
-	if failed {
-		status = "failed"
-		output = ansiEscape.ReplaceAllString(output, "")
-		longest, run := 2, 0
-		for _, char := range output {
-			if char == '`' {
-				run++
-				longest = max(longest, run)
-			} else {
-				run = 0
-			}
-		}
-		fence := strings.Repeat("`", longest+1)
-		if !strings.HasSuffix(output, "\n") {
-			output += "\n"
-		}
-		comment = "## ❌ Render check failed\n\n" + fence + "\n" + output + fence + "\n"
-	}
-	for _, file := range []struct{ name, content string }{
-		{"comment.md", comment},
-		{"report-full.md", comment},
-		{"changes.json", fmt.Sprintf("{\"status\":%q,\"changes\":[]}\n", status)},
+	for _, file := range []struct {
+		name    string
+		content []byte
+	}{
+		{"comment.md", files.comment},
+		{"report-full.md", files.full},
+		{"changes.json", files.changes},
 	} {
-		if err := os.WriteFile(filepath.Join(dir, file.name), []byte(file.content), 0o644); err != nil {
-			return err
+		if err := os.WriteFile(filepath.Join(dir, file.name), file.content, 0o644); err != nil {
+			return reportFiles{}, err
 		}
 	}
-	return nil
+	return files, nil
 }

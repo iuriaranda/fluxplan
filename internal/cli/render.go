@@ -1,0 +1,120 @@
+package cli
+
+import (
+	"fmt"
+	"html"
+	"strings"
+	"unicode"
+)
+
+func renderReport(r report) string {
+	var out strings.Builder
+	out.WriteString("## fluxplan report\n\nRender check: passed\n\n### Rendered diff\n\n")
+	if r.Base == "" {
+		out.WriteString("Skipped: no base revision was given (`--base` or FLUXPLAN_BASE).\n")
+	} else {
+		fmt.Fprintf(&out, "Base %s · offline\n\n", inlineCode(r.Base))
+		out.WriteString("Secrets and CustomResourceDefinitions are not in this diff. Checksum annotations and Helm chart metadata are omitted.\n\n")
+		counts := make(map[action]int)
+		for _, row := range r.Changes {
+			counts[row.Action]++
+		}
+		fmt.Fprintf(&out, "**%d created / %d changed / %d deleted**\n\n", counts[created], counts[changed], counts[deleted])
+		if len(r.Changes) == 0 {
+			out.WriteString("No rendered changes. Kustomizations and HelmReleases render the same as the base branch.\n")
+		} else {
+			out.WriteString("| | Kind | Namespace/Name | Owner | What changed |\n| --- | --- | --- | --- | --- |\n")
+			for _, row := range r.Changes {
+				name := inlineCode(resourceName(row.Namespace, row.Name))
+				fmt.Fprintf(&out, "| %s | %s | %s | %s | %s |\n",
+					actionLabel(row.Action), cell(markdownText(row.Kind)), cell(name), cell(markdownText(row.Owner.label())), cell(markdownText(row.WhatChanged)))
+			}
+		}
+		if len(r.Suppressed) > 0 {
+			out.WriteByte('\n')
+			for _, entry := range r.Suppressed {
+				fmt.Fprintf(&out, "⚠️ %d entries withheld for %s: %s\n", entry.Count,
+					cell(markdownText(entry.Parent.label())), cell(markdownText(entry.Reason)))
+			}
+		}
+	}
+	out.WriteString("\n### Live checks\n\nSkipped: offline mode. The live diff, capacity and live rollout facts need cluster access.\n")
+	if len(r.Changes) > 0 {
+		out.WriteString("\n### Details\n")
+		var lastOwner string
+		for i, row := range r.Changes {
+			label := row.Owner.label()
+			if i == 0 || label != lastOwner {
+				fmt.Fprintf(&out, "\n#### %s\n", markdownText(label))
+				lastOwner = label
+			}
+			summary := actionLabel(row.Action) + " " + row.Kind + " " + resourceName(row.Namespace, row.Name)
+			fmt.Fprintf(&out, "<details>\n<summary>%s</summary>\n\n%s\n</details>\n", html.EscapeString(singleLine(summary)), resourceDiff(row))
+		}
+	}
+	return out.String()
+}
+
+func actionLabel(a action) string {
+	return map[action]string{created: "🟢", changed: "🟡", deleted: "🔴"}[a] + " " + string(a)
+}
+
+func resourceDiff(row change) string {
+	if row.Action != changed {
+		return fence(yamlValue(row.manifest, 0), "yaml")
+	}
+	var parts []string
+	for _, e := range row.Edits {
+		label := markdownText(shortPath(e.Path))
+		switch e.Change {
+		case "added":
+			parts = append(parts, label+": added\n"+valueBlock(e.New, ""))
+		case "removed":
+			parts = append(parts, label+": removed\n"+valueBlock(e.Old, ""))
+		default:
+			parts = append(parts, label+":\n"+valueBlock(e.Old, "- ")+valueBlock(e.New, "+ "))
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+func singleLine(text string) string {
+	return strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(ansiEscape.ReplaceAllString(text, ""))
+}
+
+func cell(text string) string {
+	return strings.ReplaceAll(singleLine(text), "|", "\\|")
+}
+
+func markdownText(text string) string {
+	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", "\\", "\\\\",
+		"*", "\\*", "_", "\\_", "[", "\\[", "]", "\\]", "`", "&#96;", "~", "\\~").Replace(singleLine(text))
+}
+
+func backticks(text string, minimum int) string {
+	longest, run := minimum-1, 0
+	for _, char := range text {
+		if char == '`' {
+			run++
+			longest = max(longest, run)
+		} else {
+			run = 0
+		}
+	}
+	return strings.Repeat("`", longest+1)
+}
+
+func inlineCode(text string) string {
+	text = singleLine(text)
+	ticks := backticks(text, 1)
+	if strings.HasPrefix(text, "`") || strings.HasSuffix(text, "`") || (strings.HasPrefix(text, " ") && strings.HasSuffix(text, " ")) {
+		text = " " + text + " "
+	}
+	return ticks + text + ticks
+}
+
+func fence(text, language string) string {
+	text = ansiEscape.ReplaceAllString(text, "")
+	ticks := backticks(text, 3)
+	return ticks + language + "\n" + strings.TrimRightFunc(text, unicode.IsSpace) + "\n" + ticks + "\n"
+}
