@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,9 +26,10 @@ type discardValue struct{}
 func (*discardValue) UnmarshalYAML(*yaml.Node) error { return nil }
 
 type placeholderInput struct {
-	Kind     string
-	Metadata inputRef
-	Keys     map[string]string
+	Kind           string
+	Metadata       inputRef
+	Keys           map[string]string
+	exactNamespace bool
 }
 
 var blockedInput = regexp.MustCompile(`blocked by ([^/\s]+)/([^/\s]+) \(not found\)`)
@@ -42,6 +44,10 @@ func findPlaceholderInputs(path string, output []byte, seen map[inputRef]bool) [
 			local[ref] = true
 		}
 	}
+	return lookupPlaceholderInputs(path, refs)
+}
+
+func lookupPlaceholderInputs(path string, refs []inputRef) []placeholderInput {
 	if len(refs) == 0 {
 		return nil
 	}
@@ -60,8 +66,11 @@ func findPlaceholderInputs(path string, output []byte, seen map[inputRef]bool) [
 		}
 		for _, input := range readPlaceholderFile(file, refs) {
 			ref := input.Metadata
-			if !slices.ContainsFunc(matches[ref], func(existing placeholderInput) bool { return existing.Kind == input.Kind }) {
+			index := slices.IndexFunc(matches[ref], func(existing placeholderInput) bool { return existing.Kind == input.Kind })
+			if index < 0 {
 				matches[ref] = append(matches[ref], input)
+			} else if input.exactNamespace && !matches[ref][index].exactNamespace {
+				matches[ref][index] = input
 			}
 		}
 		return nil
@@ -103,14 +112,15 @@ func matchPlaceholderDocument(doc *yaml.Node, refs []inputRef) []placeholderInpu
 	var header struct {
 		Kind     string
 		Metadata inputRef
+		SOPS     yaml.Node
 	}
-	if err := doc.Decode(&header); err != nil || (header.Kind != "Secret" && header.Kind != "ConfigMap") {
+	if err := doc.Decode(&header); err != nil || header.SOPS.Kind != yaml.MappingNode || (header.Kind != "Secret" && header.Kind != "ConfigMap") {
 		return nil
 	}
 	var inputs []placeholderInput
 	for _, ref := range refs {
 		if header.Metadata.Name == ref.Name && (header.Metadata.Namespace == "" || header.Metadata.Namespace == ref.Namespace) {
-			inputs = append(inputs, placeholderInput{Kind: header.Kind, Metadata: ref})
+			inputs = append(inputs, placeholderInput{Kind: header.Kind, Metadata: ref, exactNamespace: header.Metadata.Namespace == ref.Namespace})
 		}
 	}
 	if len(inputs) == 0 {
@@ -218,7 +228,7 @@ func placeholderTempDir(path string) (string, error) {
 			break
 		}
 	}
-	return privateTempDir(root, "fluxplan-placeholder-")
+	return privateTempDir(root, placeholderPrefix)
 }
 
 func privateTempDir(root, pattern string) (string, error) {
@@ -240,7 +250,8 @@ func privateTempDir(root, pattern string) (string, error) {
 			return "", errors.New("no temporary directory outside the checkout")
 		}
 	}
-	return os.MkdirTemp(tempRoot, pattern)
+	sweepBaseCopies(tempRoot)
+	return makeTrackedTempDir(tempRoot, pattern)
 }
 
 var kubernetesKey = regexp.MustCompile(`^[-._a-zA-Z0-9]+$`)
@@ -259,51 +270,85 @@ type placeholderError struct{ message string }
 func (err *placeholderError) Error() string { return err.message }
 
 type placeholderSupply struct {
-	files []string
+	checkoutPath string
+	files        []string
+	inputs       []placeholderInput
+	seen         map[inputRef]bool
 }
 
 func (supply *placeholderSupply) cleanup() {
 	for _, file := range supply.files {
-		_ = os.RemoveAll(filepath.Dir(file))
+		removeTrackedTempDir(filepath.Dir(file))
 	}
 }
 
 func (supply *placeholderSupply) test(binary, path string, restrictEgress bool, env []string, result *report) ([]byte, error) {
 	const maxRetries = 5
-	seen := make(map[inputRef]bool)
-	var inputs []placeholderInput
+	// An existing supply can hide a missing reference on the other revision.
+	// Look up those refs there too, so its keys are available on both sides.
+	var refs []inputRef
+	for _, input := range supply.inputs {
+		if !slices.Contains(refs, input.Metadata) {
+			refs = append(refs, input.Metadata)
+		}
+	}
+	supply.seen = make(map[inputRef]bool)
+	if err := supply.extend(lookupPlaceholderInputs(path, refs), result); err != nil {
+		return nil, err
+	}
 	for round := 0; ; round++ {
 		output, err := flateCommand(binary, env, restrictEgress, supply.files, "test", "-p", path).CombinedOutput()
 		var exitErr *exec.ExitError
 		if round == maxRetries || !errors.As(err, &exitErr) {
 			return output, err
 		}
-		next := findPlaceholderInputs(path, output, seen)
+		next := findPlaceholderInputs(path, output, supply.seen)
 		if len(next) == 0 {
 			return output, err
 		}
-		for _, input := range next {
-			if !input.validKeys() {
-				name := inlineCode(resourceName(input.Metadata.Namespace, input.Metadata.Name))
-				return nil, &placeholderError{fmt.Sprintf("The placeholder input for %s could not be created because one of its keys is not a valid Kubernetes key.", name)}
-			}
-		}
-
-		const writeFailure = "The temporary placeholder supply file could not be created."
-		if len(supply.files) == 0 {
-			dir, err := placeholderTempDir(path)
-			if err != nil {
-				return nil, &placeholderError{writeFailure}
-			}
-			supply.files = []string{filepath.Join(dir, "supply.yaml")}
-		}
-		inputs = append(inputs, next...)
-		if err := writePlaceholderSupply(supply.files[0], inputs); err != nil {
-			return nil, &placeholderError{writeFailure}
-		}
-		for _, input := range next {
-			seen[input.Metadata] = true
-			result.Placeholders = append(result.Placeholders, input.reference())
+		if err := supply.extend(next, result); err != nil {
+			return nil, err
 		}
 	}
+}
+
+func (supply *placeholderSupply) extend(next []placeholderInput, result *report) error {
+	if len(next) == 0 {
+		return nil
+	}
+	for _, input := range next {
+		if !input.validKeys() {
+			name := inlineCode(resourceName(input.Metadata.Namespace, input.Metadata.Name))
+			return &placeholderError{fmt.Sprintf("The placeholder input for %s could not be created because one of its keys is not a valid Kubernetes key.", name)}
+		}
+	}
+
+	const writeFailure = "The temporary placeholder supply file could not be created."
+	if len(supply.files) == 0 {
+		dir, err := placeholderTempDir(supply.checkoutPath)
+		if err != nil {
+			return &placeholderError{writeFailure}
+		}
+		supply.files = []string{filepath.Join(dir, "supply.yaml")}
+	}
+	for _, input := range next {
+		index := slices.IndexFunc(supply.inputs, func(existing placeholderInput) bool {
+			return existing.Kind == input.Kind && existing.Metadata == input.Metadata
+		})
+		if index < 0 {
+			input.Keys = maps.Clone(input.Keys)
+			supply.inputs = append(supply.inputs, input)
+		} else {
+			maps.Copy(supply.inputs[index].Keys, input.Keys)
+		}
+		supply.seen[input.Metadata] = true
+	}
+	if err := writePlaceholderSupply(supply.files[0], supply.inputs); err != nil {
+		return &placeholderError{writeFailure}
+	}
+	result.Placeholders = result.Placeholders[:0]
+	for _, input := range supply.inputs {
+		result.Placeholders = append(result.Placeholders, input.reference())
+	}
+	return nil
 }

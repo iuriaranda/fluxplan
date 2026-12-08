@@ -14,7 +14,7 @@ func flateCommand(binary string, env []string, restrictEgress bool, supply []str
 	for _, file := range supply {
 		args = append(args, "--supply", file)
 	}
-	cmd := exec.Command(binary, args...)
+	cmd := exec.CommandContext(runContext(), binary, args...)
 	cmd.Env = flateEnv(env)
 	return cmd
 }

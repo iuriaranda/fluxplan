@@ -93,7 +93,7 @@ func TestPlaceholderReport(t *testing.T) {
 
 func writeClusterConfig(t *testing.T, repo, data string) {
 	t.Helper()
-	writePlaceholderFixture(t, repo, "cluster-config.yaml", "apiVersion: v1\nkind: Secret\nmetadata: {name: cluster-config, namespace: flux-system}\ndata:\n"+data)
+	writePlaceholderFixture(t, repo, "cluster-config.yaml", "apiVersion: v1\nkind: Secret\nmetadata: {name: cluster-config, namespace: flux-system}\nsops: {}\ndata:\n"+data)
 }
 
 func TestPlaceholderSupplyOutsideCheckout(t *testing.T) {
@@ -129,14 +129,15 @@ func TestPlaceholderSupplyUsedByValidationDiffAndSecretBuilds(t *testing.T) {
 	path, _, _ = strings.Cut(path, "\n")
 	supply := "--supply\n" + path + "\n"
 	test := "test\n-p\n" + repo + "\n--no-progress\n"
+	validationBuild := "build\n-p\n" + repo + "\n--no-progress\n"
 	diff := "diff\n-p\n" + repo + "\n--base\nmain\n-o\njson\n--no-progress\n"
 	build := "build\n--only-kinds=Secret\n-p\n"
 	flags := "\n-o\njson\n--no-progress\n"
-	rest, found := strings.CutPrefix(argv, test+test+supply+strings.Replace(test, "test", "build", 1)+supply+diff+supply+build+repo+flags+supply+build)
+	rest, found := strings.CutPrefix(argv, test+test+supply+"test\n-p\n")
 	require.True(t, found, argv)
 	base, _, _ := strings.Cut(rest, "\n")
 	require.NotEqual(t, repo, base)
-	require.Equal(t, base+flags+supply, rest)
+	require.Equal(t, base+"\n--no-progress\n"+supply+validationBuild+supply+diff+supply+build+repo+flags+supply+build+base+flags+supply, rest)
 }
 
 func TestPlaceholderMissingDocument(t *testing.T) {
@@ -187,12 +188,12 @@ func TestPlaceholderAcceptsKubernetesKeys(t *testing.T) {
 
 func TestPlaceholderConfigMapDiscovery(t *testing.T) {
 	repo := fixtureRepo(t)
-	writePlaceholderFixture(t, repo, "00-wrong-namespace.yaml", "kind: ConfigMap\nmetadata: {name: cluster-config, namespace: other}\ndata: {WRONG: ignored}\n")
-	writePlaceholderFixture(t, repo, ".git/00-hidden.yaml", "kind: ConfigMap\nmetadata: {name: cluster-config}\ndata: {HIDDEN: ignored}\n")
-	writePlaceholderFixture(t, repo, "00-too-large.yaml", "kind: ConfigMap\nmetadata: {name: cluster-config}\ndata: {LARGE: ignored}\n#"+strings.Repeat("x", 1<<20))
-	writePlaceholderFixture(t, repo, "00-unparseable.yaml", "kind: ConfigMap\nmetadata: {name: cluster-config}\ndata: {UNPARSEABLE: ignored}\n---\n[")
+	writePlaceholderFixture(t, repo, "00-wrong-namespace.yaml", "kind: ConfigMap\nmetadata: {name: cluster-config, namespace: other}\ndata: {WRONG: ignored}\nsops: {}\n")
+	writePlaceholderFixture(t, repo, ".git/00-hidden.yaml", "kind: ConfigMap\nmetadata: {name: cluster-config}\ndata: {HIDDEN: ignored}\nsops: {}\n")
+	writePlaceholderFixture(t, repo, "00-too-large.yaml", "kind: ConfigMap\nmetadata: {name: cluster-config}\ndata: {LARGE: ignored}\nsops: {}\n#"+strings.Repeat("x", 1<<20))
+	writePlaceholderFixture(t, repo, "00-unparseable.yaml", "kind: ConfigMap\nmetadata: {name: cluster-config}\ndata: {UNPARSEABLE: ignored}\nsops: {}\n---\n[")
 	external := t.TempDir()
-	writePlaceholderFixture(t, external, "external.yaml", "kind: ConfigMap\nmetadata: {name: cluster-config}\ndata: {LINK: ignored}\n")
+	writePlaceholderFixture(t, external, "external.yaml", "kind: ConfigMap\nmetadata: {name: cluster-config}\ndata: {LINK: ignored}\nsops: {}\n")
 	require.NoError(t, os.Symlink(filepath.Join(external, "external.yaml"), filepath.Join(repo, "00-link.yaml")))
 	writePlaceholderFixture(t, repo, "10-config.sops.yaml", `apiVersion: v1
 kind: Example
@@ -204,8 +205,9 @@ kind: ConfigMap
 metadata: {name: cluster-config}
 data: {HOST: 'ENC[config-canary]'}
 binaryData: {FILE: 'ENC[binary-canary]'}
+sops: {}
 `)
-	writePlaceholderFixture(t, repo, "20-duplicate.yml", "kind: ConfigMap\nmetadata: {name: cluster-config, namespace: flux-system}\ndata: {LATER: ignored}\n")
+	writePlaceholderFixture(t, repo, "20-duplicate.yml", "kind: ConfigMap\nmetadata: {name: cluster-config}\ndata: {LATER: ignored}\nsops: {}\n")
 	fake := fakePlaceholderFlate(t, repo, blockedClusterConfig, flateResult{})
 	code, outputs := runPlaceholder(t, repo, fake)
 	require.Zero(t, code, outputs[0])
@@ -226,7 +228,7 @@ binaryData: {FILE: 'ENC[binary-canary]'}
 func TestPlaceholderReferenceChain(t *testing.T) {
 	repo := fixtureRepo(t)
 	writeClusterConfig(t, repo, "  CLUSTER_HOST: ignored\n")
-	writePlaceholderFixture(t, repo, "second.yml", "kind: ConfigMap\nmetadata: {name: second, namespace: flux-system}\ndata: {MODE: ignored}\n")
+	writePlaceholderFixture(t, repo, "second.yml", "kind: ConfigMap\nmetadata: {name: second, namespace: flux-system}\ndata: {MODE: ignored}\nsops: {}\n")
 	fake := fakePlaceholderFlate(t, repo, blockedClusterConfig,
 		flateResult{stderr: "blocked by flux-system/second (not found)\n", code: 1}, flateResult{})
 	code, outputs := runPlaceholder(t, repo, fake)
@@ -259,7 +261,7 @@ func TestPlaceholderStopsRetrying(t *testing.T) {
 				blocked := blockedClusterConfig
 				if tc.retries > 1 {
 					name := "next-" + strconv.Itoa(index)
-					writePlaceholderFixture(t, repo, name+".yaml", "kind: ConfigMap\nmetadata: {name: "+name+"}\ndata: {HOST: ignored}\n")
+					writePlaceholderFixture(t, repo, name+".yaml", "kind: ConfigMap\nmetadata: {name: "+name+"}\ndata: {HOST: ignored}\nsops: {}\n")
 					blocked = "blocked by flux-system/" + name + " (not found)\n"
 				}
 				supplied = append(supplied, flateResult{stderr: blocked, code: 1})
@@ -275,4 +277,180 @@ func TestPlaceholderStopsRetrying(t *testing.T) {
 			require.NoDirExists(t, filepath.Dir(path))
 		})
 	}
+}
+
+func TestPlaceholderSuppliesOnlySOPSDocuments(t *testing.T) {
+	repo := fixtureRepo(t)
+	writePlaceholderFixture(t, repo, "secret.yaml", "kind: Secret\nmetadata: {name: cluster-config}\ndata: {HOST: ignored}\nsops: {}\n")
+	writePlaceholderFixture(t, repo, "config.yaml", "kind: ConfigMap\nmetadata: {name: cluster-config}\ndata: {MODE: ignored}\n")
+	fake := fakePlaceholderFlate(t, repo, blockedClusterConfig, flateResult{})
+	code, outputs := runPlaceholder(t, repo, fake)
+	require.Zero(t, code, outputs[0])
+	require.Contains(t, outputs[2], "- Secret `flux-system/cluster-config` (1 keys)")
+	require.NotContains(t, readFile(t, fake.supplies+".0"), "kind: ConfigMap")
+}
+
+func TestPlaceholderPrefersExactNamespace(t *testing.T) {
+	repo := fixtureRepo(t)
+	writePlaceholderFixture(t, repo, "00-fallback.yaml", "kind: Secret\nmetadata: {name: cluster-config}\ndata: {FALLBACK: ignored}\nsops: {}\n")
+	writeClusterConfig(t, repo, "  EXACT: ignored\n")
+	fake := fakePlaceholderFlate(t, repo, blockedClusterConfig, flateResult{})
+	code, outputs := runPlaceholder(t, repo, fake)
+	require.Zero(t, code, outputs[0])
+	record := readFile(t, fake.supplies+".0")
+	require.Contains(t, record, "EXACT: placeholder")
+	require.NotContains(t, record, "FALLBACK")
+}
+
+func TestPlaceholderMergesKeysAcrossRevisions(t *testing.T) {
+	repo := fixtureRepo(t)
+	writeClusterConfig(t, repo, "  BASE: ignored\n")
+	fixtureGit(t, repo, "add", ".")
+	fixtureGit(t, repo, "commit", "-qm", "base placeholder")
+	writeClusterConfig(t, repo, "  HEAD: ignored\n")
+	fake := fakePlaceholderFlate(t, repo, blockedClusterConfig, flateResult{})
+	code, outputs := runPlaceholder(t, repo, fake, "--base", "HEAD")
+	require.Zero(t, code, outputs[0])
+	require.Equal(t, 1, strings.Count(outputs[2], "- Secret `flux-system/cluster-config`"))
+	require.Contains(t, outputs[2], "- Secret `flux-system/cluster-config` (2 keys)")
+	// The last supply snapshot is from the base Secret build.
+	record := readFile(t, fake.supplies+".5")
+	require.Contains(t, record, "BASE: placeholder")
+	require.Contains(t, record, "HEAD: placeholder")
+	require.Equal(t, 1, strings.Count(record, "kind: Secret"))
+}
+
+func TestPlaceholderBaseOnlySupply(t *testing.T) {
+	t.Run("outside checkout", func(t *testing.T) { testPlaceholderBaseOnlySupply(t, false) })
+	t.Run("TMPDIR inside checkout", func(t *testing.T) { testPlaceholderBaseOnlySupply(t, true) })
+}
+
+func testPlaceholderBaseOnlySupply(t *testing.T, tempInsideCheckout bool) {
+	t.Helper()
+	repo := fixtureRepo(t)
+	writeClusterConfig(t, repo, "  BASE_HOST: ENC[base-host-canary]\n")
+	fixtureGit(t, repo, "add", ".")
+	fixtureGit(t, repo, "commit", "-qm", "base placeholder")
+	require.NoError(t, os.Remove(filepath.Join(repo, "cluster-config.yaml")))
+	temp := t.TempDir()
+	if tempInsideCheckout {
+		temp = filepath.Join(repo, "tmp")
+		require.NoError(t, os.Mkdir(temp, 0o755))
+	}
+	t.Setenv("TMPDIR", temp)
+
+	blocked := flateResult{stderr: blockedClusterConfig, code: 1}
+	diff := flateResult{stdout: "{}"}
+	emptySecrets := flateResult{stdout: "[]"}
+	fake := fakeFlateWithBase(t, repo, flateResult{}, blocked, emptySecrets, emptySecrets,
+		baseFlateResults{test: blocked, suppliedDiff: &diff})
+	code, outputs := runPlaceholder(t, repo, fake, "--base", "HEAD")
+	require.Zero(t, code, outputs[0])
+	require.Contains(t, outputs[2], "- Secret `flux-system/cluster-config` (1 keys)")
+	require.NotContains(t, outputs[2], "Secrets could not be listed")
+	argv := readFile(t, fake.argv)
+	rest, found := strings.CutPrefix(argv, "test\n-p\n"+repo+"\n--no-progress\ntest\n-p\n")
+	require.True(t, found, argv)
+	base, _, _ := strings.Cut(rest, "\n")
+	require.NotEqual(t, repo, base)
+	_, path, found := strings.Cut(rest, "--supply\n")
+	require.True(t, found, argv)
+	path, _, _ = strings.Cut(path, "\n")
+	for _, dir := range []string{base, filepath.Dir(path)} {
+		relative, err := filepath.Rel(repo, dir)
+		require.NoError(t, err)
+		require.False(t, filepath.IsLocal(relative), dir)
+		require.NoDirExists(t, dir)
+	}
+	supply := "--supply\n" + path + "\n"
+	baseTest := "test\n-p\n" + base + "\n--no-progress\n"
+	validationBuild := "build\n-p\n" + repo + "\n--no-progress\n"
+	diffCommand := "diff\n-p\n" + repo + "\n--base\nHEAD\n-o\njson\n--no-progress\n"
+	build := "build\n--only-kinds=Secret\n-p\n"
+	flags := "\n-o\njson\n--no-progress\n"
+	require.Equal(t, base+"\n--no-progress\n"+baseTest+supply+validationBuild+supply+diffCommand+supply+
+		build+repo+flags+supply+build+base+flags+supply, rest)
+	for i := range 5 {
+		record := readFile(t, fake.supplies+"."+strconv.Itoa(i))
+		require.Contains(t, record, "BASE_HOST: placeholder")
+		require.NotContains(t, record, "base-host-canary")
+	}
+	for _, output := range outputs {
+		require.NotContains(t, output, "base-host-canary")
+	}
+	entries, err := os.ReadDir(temp)
+	require.NoError(t, err)
+	require.Empty(t, entries)
+}
+
+func TestPlaceholderBaseWithoutDocument(t *testing.T) {
+	repo := fixtureRepo(t)
+	blocked := flateResult{stderr: blockedClusterConfig, code: 1}
+	fake := fakeFlateWithBase(t, repo, flateResult{}, blocked, flateResult{}, flateResult{}, baseFlateResults{test: blocked})
+	code, outputs := runPlaceholder(t, repo, fake, "--base", "main")
+	require.Equal(t, 1, code)
+	require.Contains(t, outputs[2], "`flate diff` exited 1.")
+	require.Contains(t, outputs[2], "blocked by flux-system/cluster-config (not found)")
+	require.NotContains(t, readFile(t, fake.argv), "--supply")
+	require.NoFileExists(t, fake.supplies+".0")
+}
+
+func TestPlaceholderBaseBadKey(t *testing.T) {
+	repo := fixtureRepo(t)
+	writeClusterConfig(t, repo, "  'bad key': ENC[bad-key-canary]\n")
+	fixtureGit(t, repo, "add", ".")
+	fixtureGit(t, repo, "commit", "-qm", "invalid base placeholder")
+	blocked := flateResult{stderr: blockedClusterConfig, code: 1}
+	fake := fakeFlateWithBase(t, repo, flateResult{}, flateResult{stdout: "{}"}, flateResult{}, flateResult{}, baseFlateResults{test: blocked})
+	code, outputs := runPlaceholder(t, repo, fake, "--base", "HEAD")
+	require.Equal(t, 1, code)
+	const failure = "## ❌ Render check failed\n\nThe placeholder input for `flux-system/cluster-config` could not be created because one of its keys is not a valid Kubernetes key.\n"
+	require.Equal(t, []string{failure, "", failure, failure}, outputs[:4])
+	require.NotContains(t, readFile(t, fake.argv), "\ndiff\n")
+	require.NoFileExists(t, fake.supplies+".0")
+}
+
+func TestPlaceholderIgnoresUnrelatedBaseTestFailure(t *testing.T) {
+	repo := fixtureRepo(t)
+	emptySecrets := flateResult{stdout: "[]"}
+	fake := fakeFlateWithBase(t, repo, flateResult{}, flateResult{stdout: "{}"}, emptySecrets, emptySecrets,
+		baseFlateResults{test: flateResult{stderr: "unrelated base test error", code: 9}})
+	code, outputs := runPlaceholder(t, repo, fake, "--base", "main")
+	require.Zero(t, code, outputs[0])
+	require.NotContains(t, outputs[2], "unrelated base test error")
+	require.NotContains(t, outputs[2], "Secrets could not be listed")
+	require.NoFileExists(t, fake.supplies+".0")
+}
+
+func TestPlaceholderRejectsIneligibleDocuments(t *testing.T) {
+	for _, tc := range []struct{ name, metadata, sops string }{
+		{"different namespace", "{name: cluster-config, namespace: other}", "sops: {}\n"},
+		{"missing sops", "{name: cluster-config}", ""},
+		{"scalar sops", "{name: cluster-config}", "sops: encrypted\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := fixtureRepo(t)
+			writePlaceholderFixture(t, repo, "config.yaml", "kind: ConfigMap\nmetadata: "+tc.metadata+"\ndata: {HOST: ignored}\n"+tc.sops)
+			fake := fakePlaceholderFlate(t, repo, blockedClusterConfig, flateResult{})
+			code, outputs := runPlaceholder(t, repo, fake)
+			require.Equal(t, 1, code)
+			require.Contains(t, outputs[2], "`flate test` exited 1.")
+			require.Contains(t, outputs[2], "blocked by flux-system/cluster-config (not found)")
+			require.NoFileExists(t, fake.supplies+".0")
+		})
+	}
+}
+
+func TestPlaceholderSuppliesBothSOPSKinds(t *testing.T) {
+	repo := fixtureRepo(t)
+	writeClusterConfig(t, repo, "  HOST: ignored\n")
+	writePlaceholderFixture(t, repo, "config.yaml", "kind: ConfigMap\nmetadata: {name: cluster-config}\ndata: {MODE: ignored}\nsops: {}\n")
+	fake := fakePlaceholderFlate(t, repo, blockedClusterConfig, flateResult{stderr: blockedClusterConfig, code: 1}, flateResult{})
+	code, outputs := runPlaceholder(t, repo, fake)
+	require.Zero(t, code, outputs[0])
+	require.Contains(t, outputs[2], "- Secret `flux-system/cluster-config` (1 keys)")
+	require.Contains(t, outputs[2], "- ConfigMap `flux-system/cluster-config` (1 keys)")
+	record := readFile(t, fake.supplies+".0")
+	require.Contains(t, record, "HOST: placeholder")
+	require.Contains(t, record, "MODE: placeholder")
 }

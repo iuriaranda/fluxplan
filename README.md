@@ -89,7 +89,26 @@ both sides is not listed. fluxplan reads Secret names with a separate
 renders the base from a temporary archive of the base revision, skipping
 symlinks, so `git` must be on PATH. It discards stderr from that call, and a
 parse error names only the document number. If listing Secrets fails, the
-report shows a warning and the run keeps its exit code.
+report shows a warning above the summary table.
+
+In `changes.json`, `ok` means the requested checks completed, `partial` means
+the Secret listing failed while the rest of the report completed, and `failed`
+means the render check or offline diff failed. Both `ok` and `partial` exit
+with code 0. A `failed` report exits with code 1.
+
+The base copy is capped at 512 MiB of regular file data and 100,000 archive
+entries. Exceeding either cap produces a Secret listing warning.
+
+fluxplan handles SIGINT and SIGTERM during rendering only to clean up. It
+cancels its flate and git child processes, removes its temporary base copy
+and placeholder supply directories, and exits with code 130 or 143,
+respectively, without writing reports. Signals before the first temporary
+directory exists use the default behaviour.
+
+Before creating either temporary directory, fluxplan removes
+`fluxplan-base-*` and `fluxplan-placeholder-*` directories directly under
+the temporary root whose modification time is older than one hour. It only
+removes directories owned by the current user.
 
 The base copy comes from `git archive`, so it leaves out paths marked
 `export-ignore` in `.gitattributes` and the contents of submodules. A Secret
@@ -99,8 +118,13 @@ copy.
 ## Placeholder inputs
 
 When flate reports a missing `postBuild.substituteFrom` Secret or ConfigMap,
-fluxplan looks for the referenced document in the render tree. It reads only
-the key names and supplies the value `placeholder` for each key. Keys must
+fluxplan looks for the referenced document in the head render tree and, with
+`--base`, also checks the base revision. Only documents with a top-level `sops`
+mapping are eligible. For each kind and name, fluxplan prefers a document
+whose namespace exactly matches the reference and falls back to a document
+without a namespace. Within either match, the first document in sorted file
+order wins. Fluxplan reads only the key names and supplies the value
+`placeholder` for each key, combining keys found on both sides. Keys must
 contain 1–253 characters from `[-._a-zA-Z0-9]`, and the key `.` and keys
 starting with `..` are invalid. An invalid key or an unresolved input fails
 the render check.

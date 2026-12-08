@@ -61,10 +61,25 @@ func fakeFlateCommands(t *testing.T, render, diff flateResult, build ...flateRes
 
 func fakeFlateSecrets(t *testing.T, repo string, render, diff, headSecrets, baseSecrets flateResult, supplied ...flateResult) fakeFlate {
 	t.Helper()
-	return fakeFlateBuild(t, repo, render, diff, headSecrets, baseSecrets, flateResult{}, supplied...)
+	return fakeFlateWithBase(t, repo, render, diff, headSecrets, baseSecrets, baseFlateResults{}, supplied...)
+}
+
+type baseFlateResults struct {
+	test, suppliedTest flateResult
+	suppliedDiff       *flateResult
+}
+
+func fakeFlateWithBase(t *testing.T, repo string, render, diff, headSecrets, baseSecrets flateResult, base baseFlateResults, supplied ...flateResult) fakeFlate {
+	t.Helper()
+	return fakeFlateWithResults(t, repo, render, diff, headSecrets, baseSecrets, flateResult{}, base, supplied...)
 }
 
 func fakeFlateBuild(t *testing.T, repo string, render, diff, headSecrets, baseSecrets, build flateResult, supplied ...flateResult) fakeFlate {
+	t.Helper()
+	return fakeFlateWithResults(t, repo, render, diff, headSecrets, baseSecrets, build, baseFlateResults{}, supplied...)
+}
+
+func fakeFlateWithResults(t *testing.T, repo string, render, diff, headSecrets, baseSecrets, build flateResult, base baseFlateResults, supplied ...flateResult) fakeFlate {
 	t.Helper()
 	dir := t.TempDir()
 	fake := fakeFlate{
@@ -77,6 +92,10 @@ func fakeFlateBuild(t *testing.T, repo string, render, diff, headSecrets, baseSe
 	for index, result := range supplied {
 		fmt.Fprintf(&cases, "%d)\n%s\n;;\n", index+1, result.shell())
 	}
+	diffWithSupply := diff
+	if base.suppliedDiff != nil {
+		diffWithSupply = *base.suppliedDiff
+	}
 	script := fmt.Sprintf(`#!/bin/sh
 printf '%%s\n' "$@" >> %s
 {
@@ -86,11 +105,13 @@ printf '%%s\n' "$@" >> %s
     [ "$https_proxy" = http://proxy.example ] && printf '%%s\n' https_proxy-matches
 } >> %s
 documents=0
+has_supply=0
 record=%s
 index=0
 previous=
 for arg in "$@"; do
     if [ "$previous" = --supply ]; then
+        has_supply=1
         while [ -e "$record.$index" ]; do
             index=$((index+1))
         done
@@ -101,28 +122,37 @@ for arg in "$@"; do
 done
 case "$1" in
 test)
+if [ -n %[4]s ] && [ "$3" != %[4]s ]; then
+    if [ "$has_supply" = 1 ]; then
+        %[5]s
+    fi
+    %[6]s
+fi
 case "$documents" in
-%s
+%[7]s
 esac
-%s
+%[8]s
 ;;
 diff)
-%s
+if [ "$3" = %[4]s ] && [ "$has_supply" = 1 ]; then
+    %[9]s
+fi
+%[10]s
 ;;
 build)
 if [ "$2" = -p ]; then
-%s
+%[13]s
 fi
 # The Secret call must discard stderr: its output may hold Secret values.
 [ ! -e /proc/self/fd/2 ] || [ "$(readlink /proc/self/fd/2)" = /dev/null ] || exit 98
-if [ "$4" = %s ]; then
-%s
+if [ "$4" = %[4]s ]; then
+%[11]s
 else
-%s
+%[12]s
 fi
 ;;
 esac
-`, shellQuote(fake.argv), shellQuote(fake.env), shellQuote(fake.supplies), cases.String(), render.shell(), diff.shell(), build.shell(), shellQuote(repo), headSecrets.shell(), baseSecrets.shell())
+`, shellQuote(fake.argv), shellQuote(fake.env), shellQuote(fake.supplies), shellQuote(repo), base.suppliedTest.shell(), base.test.shell(), cases.String(), render.shell(), diffWithSupply.shell(), diff.shell(), headSecrets.shell(), baseSecrets.shell(), build.shell())
 	require.NoError(t, os.WriteFile(fake.path, []byte(script), 0o755))
 	return fake
 }

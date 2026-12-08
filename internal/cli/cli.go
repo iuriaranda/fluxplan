@@ -108,7 +108,10 @@ func Run(args, env []string, stdout, stderr io.Writer) int {
 			}
 		}
 	}
+	rendered, finish := startRenderRun()
+	defer finish()
 	comment, fullReport, err := checkRender(*flate, *path, *restrictEgress, env, stderr, &result, limits, validation)
+	rendered()
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "fluxplan: start flate: %v\n", err)
 		return 2
@@ -136,14 +139,12 @@ func Run(args, env []string, stdout, stderr io.Writer) int {
 }
 
 func checkRender(binary, path string, restrictEgress bool, env []string, stderr io.Writer, result *report, limits commentLimits, validation validationOptions) (string, string, error) {
-	var supply placeholderSupply
+	supply := placeholderSupply{checkoutPath: path}
 	defer supply.cleanup()
 	output, err := supply.test(binary, path, restrictEgress, env, result)
 	var supplyErr *placeholderError
 	if errors.As(err, &supplyErr) {
-		result.Status = "failed"
-		failure := "## ❌ Render check failed\n\n" + supplyErr.Error() + "\n"
-		return failure, failure, nil
+		return placeholderFailure(result, supplyErr)
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
@@ -153,6 +154,19 @@ func checkRender(binary, path string, restrictEgress bool, env []string, stderr 
 	}
 	if err != nil {
 		return "", "", err
+	}
+	var basePath string
+	var baseErr error
+	if result.Base != "" {
+		var cleanup func()
+		basePath, cleanup, baseErr = extractSecretBase(path, result.Base, env)
+		if baseErr == nil {
+			defer cleanup()
+			_, err := supply.test(binary, basePath, restrictEgress, env, result)
+			if errors.As(err, &supplyErr) {
+				return placeholderFailure(result, supplyErr)
+			}
+		}
 	}
 	checked, diagnostics, err := runValidationBuild(binary, path, restrictEgress, env, supply.files, validation)
 	if errors.As(err, &exitErr) {
@@ -185,8 +199,11 @@ func checkRender(binary, path string, restrictEgress bool, env []string, stderr 
 			failure := fmt.Sprintf("## ❌ Render check failed\n\nThe diff output could not be read: %s.\n", diffReadReason(err))
 			return failure, failure, nil
 		}
-		rows, err := renderSecretChanges(binary, path, result.Base, restrictEgress, env, supply.files)
+		rows, err := renderSecretChanges(binary, path, basePath, baseErr, restrictEgress, env, supply.files)
 		if err != nil {
+			if result.Status == "ok" {
+				result.Status = "partial"
+			}
 			result.SecretWarning = "Secrets could not be listed: " + err.Error() + "."
 		} else {
 			result.Changes = append(result.Changes, rows...)
@@ -195,6 +212,12 @@ func checkRender(binary, path string, restrictEgress bool, env []string, stderr 
 	}
 	posted, full := renderReport(*result, limits)
 	return posted, full, nil
+}
+
+func placeholderFailure(result *report, err *placeholderError) (string, string, error) {
+	result.Status = "failed"
+	failure := "## ❌ Render check failed\n\n" + err.Error() + "\n"
+	return failure, failure, nil
 }
 
 func envDefault(env map[string]string, key, fallback string) string {

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/iuriaranda/fluxplan/internal/cli"
@@ -14,6 +15,17 @@ import (
 )
 
 func TestOfflineSubstituteFromPlaceholder(t *testing.T) {
+	testOfflinePlaceholder(t, "")
+}
+
+func TestOfflineBaseSubstituteFromPlaceholder(t *testing.T) {
+	for _, change := range []string{"delete consumer", "drop postBuild", "rename Secret"} {
+		t.Run(change, func(t *testing.T) { testOfflinePlaceholder(t, change) })
+	}
+}
+
+func testOfflinePlaceholder(t *testing.T, change string) {
+	t.Helper()
 	binary := os.Getenv("FLATE_BIN")
 	if binary == "" {
 		binary = "flate"
@@ -46,7 +58,7 @@ func TestOfflineSubstituteFromPlaceholder(t *testing.T) {
 kind: Kustomization
 resources: [clusters/local/components.yaml]
 `)
-	write("clusters/local/components.yaml", `apiVersion: kustomize.toolkit.fluxcd.io/v1
+	const components = `apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:
   name: components
@@ -58,11 +70,13 @@ spec:
   sourceRef:
     kind: GitRepository
     name: flux-system
-  postBuild:
+`
+	const postBuild = `  postBuild:
     substituteFrom:
     - kind: Secret
       name: cluster-config
-`)
+`
+	write("clusters/local/components.yaml", components+postBuild)
 	write("kubernetes/app/kustomization.yaml", `apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources: [configmap.yaml]
@@ -74,7 +88,7 @@ metadata:
 data:
   host: "${CLUSTER_HOST}"
 `)
-	write("clusters/local/cluster-config.sops.yaml", `apiVersion: v1
+	const secret = `apiVersion: v1
 kind: Secret
 metadata:
   name: cluster-config
@@ -85,7 +99,8 @@ sops:
   mac: ENC[AES256_GCM,data:fixture,iv:x,tag:y,type:str]
   age:
   - recipient: placeholder-test-age-canary
-`)
+`
+	write("clusters/local/cluster-config.sops.yaml", secret)
 
 	git("add", ".")
 
@@ -98,10 +113,33 @@ sops:
 	require.Equal(t, 1, blockedExit.ExitCode())
 	require.Contains(t, string(blocked), "blocked by flux-system/cluster-config (not found)")
 
+	args := []string{"--flate", binary, "--path", repo, "--output-dir", out, "--schema-location", offlineSchemas}
+	if change != "" {
+		git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "base")
+		switch change {
+		case "delete consumer":
+			require.NoError(t, os.Remove(filepath.Join(repo, "clusters/local/components.yaml")))
+			require.NoError(t, os.RemoveAll(filepath.Join(repo, "kubernetes/app")))
+			write("kustomization.yaml", "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources: [marker.yaml]\n")
+			write("marker.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: marker}\n")
+		case "drop postBuild":
+			write("clusters/local/components.yaml", components)
+		case "rename Secret":
+			require.NoError(t, os.Remove(filepath.Join(repo, "clusters/local/cluster-config.sops.yaml")))
+			write("clusters/local/new-config.sops.yaml", strings.ReplaceAll(secret, "cluster-config", "new-config"))
+			write("clusters/local/components.yaml", components+strings.ReplaceAll(postBuild, "cluster-config", "new-config"))
+		}
+		git("add", "-A")
+		git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "head")
+		args = append(args, "--base", "HEAD~1")
+	}
 	var stdout, stderr bytes.Buffer
-	code := cli.Run([]string{"--flate", binary, "--path", repo, "--output-dir", out, "--schema-location", offlineSchemas}, env, &stdout, &stderr)
+	code := cli.Run(args, env, &stdout, &stderr)
 	require.Zero(t, code, "stdout: %s\nstderr: %s", stdout.String(), stderr.String())
 	require.Contains(t, stdout.String(), "- Secret `flux-system/cluster-config` (1 keys)")
+	if change == "rename Secret" {
+		require.Contains(t, stdout.String(), "- Secret `flux-system/new-config` (1 keys)")
+	}
 	outputs := []string{stdout.String(), stderr.String()}
 	for _, name := range []string{"comment.md", "report-full.md", "changes.json"} {
 		content, err := os.ReadFile(filepath.Join(out, name))
@@ -112,6 +150,7 @@ sops:
 		require.NotContains(t, output, "placeholder-test-value-canary")
 		require.NotContains(t, output, "placeholder-test-age-canary")
 		require.NotContains(t, output, "ENC[")
+		require.NotContains(t, output, "Render check failed")
 	}
 	entries, err := os.ReadDir(temp)
 	require.NoError(t, err)

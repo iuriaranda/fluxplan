@@ -70,24 +70,27 @@ func TestOfflineDiffArguments(t *testing.T) {
 			args := append([]string{"--flate", fake.path, "--path", path, "--output-dir", dir}, test.args...)
 			require.Zero(t, cli.Run(args, test.env, &stdout, &stderr), stderr.String())
 			want := "test\n-p\n" + path + "\n--no-progress\n" + test.extra
-			want += strings.Replace(want, "test", "build", 1)
+			validationBuild := "build\n-p\n" + path + "\n--no-progress\n" + test.extra
 			comment := readFile(t, filepath.Join(dir, "comment.md"))
 			if test.diff == "" {
 				require.Contains(t, comment, "Skipped: no base revision was given (`--base` or FLUXPLAN_BASE).")
 			} else {
-				want += "diff\n-p\n" + path + "\n--base\n" + test.diff + "\n-o\njson\n--no-progress\n" + test.extra
 				require.Contains(t, comment, "Base "+test.renderedBase+" · offline")
 			}
 			argv := readFile(t, fake.argv)
 			if test.diff != "" {
 				build := "build\n--only-kinds=Secret\n-p\n"
 				flags := "\n-o\njson\n--no-progress\n" + test.extra
-				head := build + path + flags
-				rest, found := strings.CutPrefix(argv, want+head+build)
+				rest, found := strings.CutPrefix(argv, want+"test\n-p\n")
 				require.True(t, found, argv)
 				basePath, _, _ := strings.Cut(rest, "\n")
 				require.NotEqual(t, path, basePath)
-				want += head + build + basePath + flags
+				want += "test\n-p\n" + basePath + "\n--no-progress\n" + test.extra
+				want += validationBuild
+				want += "diff\n-p\n" + path + "\n--base\n" + test.diff + "\n-o\njson\n--no-progress\n" + test.extra
+				want += build + path + flags + build + basePath + flags
+			} else {
+				want += validationBuild
 			}
 			require.Equal(t, want, argv)
 		})
