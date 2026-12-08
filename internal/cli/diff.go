@@ -86,6 +86,7 @@ type change struct {
 
 type report struct {
 	Status     string     `json:"status"`
+	Live       liveCheck  `json:"live"`
 	Base       string     `json:"base"`
 	Changes    []change   `json:"changes"`
 	Suppressed []withheld `json:"suppressed"`
@@ -98,6 +99,10 @@ type report struct {
 
 	// Rows filtered from the displayed diff can still have rollout findings.
 	rolloutOnly []change
+
+	// liveSectionWritten records that renderReport already wrote the
+	// "Live checks" section, so a failed-render report can add it once.
+	liveSectionWritten bool
 }
 
 func readDiff(raw []byte, r *report) error {

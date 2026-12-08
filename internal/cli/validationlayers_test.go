@@ -44,6 +44,7 @@ func TestVariantKeyScanRejectsWhatTheSignatureChecksAccept(t *testing.T) {
 		{"alias key KIND", "k: &k KIND\napiVersion: v1\nkind: ConfigMap\n*k : Service\nmetadata: {name: a}\n"},
 		{"binary Kind key", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: a}\n!!binary S2luZA==: Service\n"},
 		{"long s apiVersion with the same value", "apiVersion: v1\nkind: ConfigMap\n\"apiver\u017Fion\": v1\nmetadata: {name: a}\n"},
+		{"Kelvin sign Kind with the same value", "apiVersion: v1\nkind: ConfigMap\n\"\u212Aind\": ConfigMap\nmetadata: {name: a}\n"},
 		{"merge nested past the depth limit", mergeChain(120)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

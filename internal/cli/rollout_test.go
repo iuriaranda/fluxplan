@@ -356,7 +356,7 @@ func TestRolloutPublicReports(t *testing.T) {
 	require.Contains(t, comment, "### Rollout impact\n\n1 will roll · 1 warning\n\n")
 	require.Contains(t, comment, "Rollout warnings do not fail the run.")
 	require.Less(t, strings.Index(comment, "### Rollout impact"), strings.Index(comment, "### Live checks"))
-	require.JSONEq(t, `{"status":"ok","base":"main","changes":[],"suppressed":[],"rollout":{"summary":{"rolls":1,"new":0,"deleted":0,"templateChanged":0,"warnings":1},"workloads":[{"action":"rolls","kind":"Deployment","namespace":"apps","name":"api","owner":"Kustomization flux-system/apps","strategy":"RollingUpdate","replicas":1,"maxSurge":"25%","maxUnavailable":"25%","warnings":[{"code":"no-readiness","message":"No readiness probe on container \u0060api\u0060: the old pod can stop before the new one serves traffic."}]}]},"validation":{"checked":0,"invalid":0,"skipped":0}}`, changes)
+	require.JSONEq(t, `{"status":"ok","base":"main","changes":[],"suppressed":[],"rollout":{"summary":{"rolls":1,"new":0,"deleted":0,"templateChanged":0,"warnings":1},"workloads":[{"action":"rolls","kind":"Deployment","namespace":"apps","name":"api","owner":"Kustomization flux-system/apps","strategy":"RollingUpdate","replicas":1,"maxSurge":"25%","maxUnavailable":"25%","warnings":[{"code":"no-readiness","message":"No readiness probe on container \u0060api\u0060: the old pod can stop before the new one serves traffic."}]}]},"validation":{"checked":0,"invalid":0,"skipped":0},"live":{"status":"offline","reason":"no kubeconfig configured"}}`, changes)
 	for _, output := range []string{comment, full, changes} {
 		require.NotContains(t, output, "rollout-env-canary")
 		require.NotContains(t, output, "rollout-image-canary")

@@ -55,7 +55,7 @@ func renderReport(r report, limits commentLimits) (posted, full string) {
 		}
 	}
 	summary := out.String()
-	live := "\n### Live checks\n\nSkipped: offline mode. The live diff, capacity and live rollout facts need cluster access.\n"
+	live := r.Live.markdown()
 	if len(r.Changes) > 0 {
 		var lastOwner string
 		for _, row := range r.Changes {

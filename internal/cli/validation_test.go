@@ -220,19 +220,25 @@ func TestValidationRejectsNonPlainKindAndGroup(t *testing.T) {
 	traversal := "apiVersion: x/v1\nkind: ../../../../../datreeio/CRDs-catalog/main/kustomize.toolkit.fluxcd.io/kustomization\nmetadata: {name: traversal-canary}\n"
 	group := "apiVersion: ../../datreeio/v1\nkind: ConfigMap\nmetadata: {name: group-canary}\n"
 	duplicate := "kind: ConfigMap\nkind: ../../dup-canary\napiVersion: v1\nmetadata: {name: dup}\n"
-	code, comment, stderr, full, changes := runValidation(t, flateResult{stdout: configMap + "---\n" + traversal + "---\n" + group + "---\n" + duplicate},
+	fragment := "apiVersion: \"v1#x\"\nkind: ConfigMap\nmetadata: {name: fragment-canary}\n"
+	dots := "apiVersion: x/v1..\nkind: ConfigMap\nmetadata: {name: dots-canary}\n"
+	code, comment, stderr, full, changes := runValidation(t, flateResult{stdout: configMap + "---\n" + traversal + "---\n" + group + "---\n" + duplicate + "---\n" + fragment + "---\n" + dots},
 		nil, []string{"FLUXPLAN_SCHEMA_LOCATIONS=" + schemaMirror})
 	require.Equal(t, 1, code, stderr)
-	require.Contains(t, comment, "4 resources checked, 3 invalid, 0 skipped (no schema)")
+	require.Contains(t, comment, "6 resources checked, 5 invalid, 0 skipped (no schema)")
 	for _, output := range []string{comment, stderr, full, changes} {
 		require.NotContains(t, output, "../")
 		require.NotContains(t, output, "datreeio")
 		require.NotContains(t, output, "dup-canary")
+		require.NotContains(t, output, "#x")
+		require.NotContains(t, output, "v1..")
 	}
 	// The rejected resources are named by their plain metadata name, so they can be found.
 	require.Contains(t, full, "- `` `traversal-canary`: (empty path): resource kind/apiVersion is not a plain name")
 	require.Contains(t, full, "- ConfigMap `group-canary`: (empty path): resource kind/apiVersion is not a plain name")
-	require.Equal(t, 3, strings.Count(full, "resource kind/apiVersion is not a plain name"))
+	require.Contains(t, full, "- ConfigMap `fragment-canary`: (empty path): resource kind/apiVersion is not a plain name")
+	require.Contains(t, full, "- ConfigMap `dots-canary`: (empty path): resource kind/apiVersion is not a plain name")
+	require.Equal(t, 5, strings.Count(full, "resource kind/apiVersion is not a plain name"))
 }
 
 func TestValidationSchemaDownloadFailureFailsRun(t *testing.T) {
