@@ -373,3 +373,14 @@ func TestRolloutCommentListsWarningsFirst(t *testing.T) {
 	require.Contains(t, comment, "`apps/zz-recreate` rolls (Recreate)\n  - ⚠️ Downtime expected")
 	require.Equal(t, 20, strings.Count(comment, "- 🔄 Deployment"))
 }
+
+func TestRolloutRedactsCredentialLookingNames(t *testing.T) {
+	old, next := rolloutTemplates("", `"containers":[{"name":"token=CANARYTC","image":"example:before"}]`)
+	next = strings.Replace(next, "example:before", "example:after", 1)
+	_, dir := runRollout(t, rolloutDiff(rolloutRow("Deployment", "password=CANARYPW", "changed", old, next)), flateResult{stdout: "[]"})
+	for _, file := range []string{"comment.md", "report-full.md", "changes.json"} {
+		output := readFile(t, filepath.Join(dir, file))
+		require.NotContains(t, output, "CANARY", file)
+	}
+	require.Contains(t, readFile(t, filepath.Join(dir, "changes.json")), `"code":"no-readiness"`)
+}
