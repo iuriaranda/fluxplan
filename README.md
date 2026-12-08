@@ -95,23 +95,21 @@ rendered diff. Live diff, capacity, and live rollout facts are pending.
 | `failed` | The cluster returned HTTP 401 or 403, or `--mode live` could not reach the cluster. |
 
 A fallback puts a warning first in both Markdown reports. It shows only the
-server's scheme and host, including its port when present. It shows `unknown`
-when the server address could not be loaded. The warning counts against the
+server's scheme and host, including its port when present. When no usable kubeconfig is available (none configured, missing or unreadable), the warning says "no usable kubeconfig" instead. The warning counts against the
 comment budget. If the budget is smaller than the warning, the comment keeps
 the whole warning. The full report retains the complete render result.
 
 On HTTP 401 or 403, the live checks section reports the refusal and appends
 the optional RBAC hint. The hint is flattened to one line and
 limited to 500 UTF-8 bytes. A refusal changes an otherwise successful report
-to `partial`. A refusal (401 or 403) or an `auto`-mode fallback leaves the exit code governed by the render and validation results. An explicit `--mode live` that cannot use or reach the cluster fails the run: exit code `1`, `live-status=failed`, `status` `failed` in `changes.json`, and a fixed `❌ **The live check failed:** …` banner first in both Markdown reports. The homelab workflow fails its job when
-`live-status=fallback`. kubeboat runs with `--mode offline`.
+to `partial`. A refusal (401 or 403) or an `auto`-mode fallback leaves the exit code governed by the render and validation results. An explicit `--mode live` that cannot use or reach the cluster fails the run: exit code `1`, `live-status=failed`, `status` `failed` in `changes.json`, and a fixed `❌ **The live check failed:** …` banner first in both Markdown reports. Callers should fail their job when `live-status` is `fallback` or `failed`. The homelab workflow fails its job when `live-status=fallback`, and it should also fail on `live-status=failed`. kubeboat runs with `--mode offline`.
 
 Every cluster request goes through a guarded transport. It allows GET for
 reads, lists, watches, and discovery, and allows server-side apply PATCH
 only with the exact content type `application/apply-patch+yaml` and exactly
 one `dryRun=All` query parameter. It blocks other methods and patch types,
 method-override headers, and protocol upgrades such as exec, attach, and
-port forwarding. fluxplan never reads core Secret contents. Callers keep
+port forwarding. Any request whose path names core Secrets is blocked, including a server-side dry-run apply, because its response would contain the live Secret data. fluxplan never reads core Secret contents. Callers keep
 their dry-run-only admission policy and can verify its enforcement out of band.
 
 ## Secrets

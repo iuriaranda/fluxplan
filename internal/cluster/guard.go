@@ -18,14 +18,11 @@ func Guard(rt http.RoundTripper) http.RoundTripper { return guarded{rt} }
 type guarded struct{ inner http.RoundTripper }
 
 func (g guarded) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.URL == nil || req.URL.Opaque != "" || hasUnsafeHeaders(req.Header) {
+	if req.URL == nil || req.URL.Opaque != "" || hasUnsafeHeaders(req.Header) || readsSecret(req.URL.Path) {
 		return reject(req)
 	}
 	switch req.Method {
 	case http.MethodGet:
-		if readsSecret(req.URL.Path) {
-			return reject(req)
-		}
 	case http.MethodPatch:
 		query, err := url.ParseQuery(req.URL.RawQuery)
 		dryRun := query["dryRun"]

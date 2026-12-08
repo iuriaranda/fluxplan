@@ -72,7 +72,7 @@ func TestFallbackFailureCommentBudget(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	args := []string{"--mode", "auto", "--path", t.TempDir(), "--flate", fake.path, "--output-dir", dir, "--kubeconfig", filepath.Join(t.TempDir(), "missing"), "--max-comment-bytes", "160"}
 	require.Equal(t, 1, cli.Run(args, nil, &stdout, &stderr))
-	const warning = "⚠️ **Live check skipped:** could not reach the cluster at `unknown`. This report is offline only.\n\n"
+	const warning = "⚠️ **Live check skipped:** no usable kubeconfig. This report is offline only.\n\n"
 	comment := readFile(t, filepath.Join(dir, "comment.md"))
 	full := readFile(t, filepath.Join(dir, "report-full.md"))
 	for _, report := range []string{comment, full} {

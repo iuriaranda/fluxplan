@@ -94,6 +94,8 @@ func TestGuardedClientGo(t *testing.T) {
 		require.ErrorIs(t, err, cluster.ErrBlocked)
 		_, err = secrets.Watch(ctx, metav1.ListOptions{})
 		require.ErrorIs(t, err, cluster.ErrBlocked)
+		_, err = secrets.Patch(ctx, "example", types.ApplyPatchType, []byte("apiVersion: v1\nkind: Secret\nmetadata:\n  name: example\n"), metav1.PatchOptions{DryRun: []string{"All"}, FieldManager: "kustomize-controller"})
+		require.ErrorIs(t, err, cluster.ErrBlocked)
 		for _, subresource := range []string{"exec", "attach", "portforward"} {
 			req, err := http.NewRequestWithContext(ctx, "GET", host+"/api/v1/namespaces/test/pods/example/"+subresource, nil)
 			require.NoError(t, err)

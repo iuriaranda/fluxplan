@@ -133,11 +133,10 @@ func (live liveCheck) warning() string {
 	if live.Status != liveFallback {
 		return ""
 	}
-	host := live.host
-	if host == "" {
-		host = "unknown"
+	if live.host == "" {
+		return "⚠️ **Live check skipped:** no usable kubeconfig. This report is offline only.\n\n"
 	}
-	return fmt.Sprintf("⚠️ **Live check skipped:** could not reach the cluster at %s. This report is offline only.\n\n", inlineCode(host))
+	return fmt.Sprintf("⚠️ **Live check skipped:** could not reach the cluster at %s. This report is offline only.\n\n", inlineCode(live.host))
 }
 
 func (live liveCheck) markdown() string {

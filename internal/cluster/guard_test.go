@@ -48,6 +48,9 @@ func TestGuard(t *testing.T) {
 		{"watch namespaced secrets", "GET", "/api/v1/watch/namespaces/ns/secrets/name", "", "", "", false},
 		{"escaped secrets", "GET", "/prefix/api/v1/namespaces/ns/%73ecrets/name", "", "", "", false},
 		{"other secrets resource", "GET", "/apis/example.test/v1/secrets", "", "", "", true},
+		{"dry-run apply secret", "PATCH", "/api/v1/namespaces/ns/secrets/name?dryRun=All&fieldManager=fluxplan", apply, "", "", false},
+		{"dry-run apply secrets collection", "PATCH", "/api/v1/secrets?dryRun=All", apply, "", "", false},
+		{"dry-run apply escaped secret", "PATCH", "/prefix/api/v1/namespaces/ns/%73ecrets/name?dryRun=All", apply, "", "", false},
 	}
 	for _, method := range []string{"POST", "PUT", "DELETE", "HEAD", "OPTIONS", "CONNECT", "TRACE", "get", "patch", "BREW"} {
 		for _, query := range []string{"", "?dryRun=All"} {
