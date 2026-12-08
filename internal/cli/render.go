@@ -12,7 +12,9 @@ import (
 func renderReport(r report, limits commentLimits) (posted, full string) {
 	var details []resourceDetail
 	var out strings.Builder
-	out.WriteString("## fluxplan report\n\nRender check: passed\n\n### Rendered diff\n\n")
+	out.WriteString("## fluxplan report\n\nRender check: passed\n\n")
+	writePlaceholderReport(&out, r.Placeholders)
+	out.WriteString("### Rendered diff\n\n")
 	if r.Base == "" {
 		out.WriteString("Skipped: no base revision was given (`--base` or FLUXPLAN_BASE).\n")
 	} else {

@@ -86,6 +86,19 @@ The base copy comes from `git archive`, so it leaves out paths marked
 that only lives there shows as created, because it is missing from the base
 copy.
 
+## Placeholder inputs
+
+When flate reports a missing `postBuild.substituteFrom` Secret or ConfigMap,
+fluxplan looks for the referenced document in the render tree. It reads only
+the key names and supplies the value `placeholder` for each key. Keys must
+contain 1–253 characters from `[-._a-zA-Z0-9]`, and the key `.` and keys
+starting with `..` are invalid. An invalid key or an unresolved input fails
+the render check.
+
+fluxplan writes the supply file outside the render tree and Git checkout and
+removes it when the run ends. The reports list the placeholder references.
+Values behind placeholders and changes to those values are not shown.
+
 ## flate version
 
 fluxplan runs flate as a separate program. The container image will bundle the

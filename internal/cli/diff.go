@@ -89,7 +89,8 @@ type report struct {
 	Changes    []change   `json:"changes"`
 	Suppressed []withheld `json:"suppressed"`
 
-	SecretWarning string `json:"secretWarning,omitempty"`
+	Placeholders  []placeholderRef `json:"placeholders,omitempty"`
+	SecretWarning string           `json:"secretWarning,omitempty"`
 }
 
 func readDiff(raw []byte, r *report) error {

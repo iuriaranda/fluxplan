@@ -116,7 +116,15 @@ func Run(args, env []string, stdout, stderr io.Writer) int {
 }
 
 func checkRender(binary, path string, restrictEgress bool, env []string, stderr io.Writer, result *report, limits commentLimits) (string, string, error) {
-	output, err := flateCommand(binary, env, restrictEgress, "test", "-p", path).CombinedOutput()
+	var supply placeholderSupply
+	defer supply.cleanup()
+	output, err := supply.test(binary, path, restrictEgress, env, result)
+	var supplyErr *placeholderError
+	if errors.As(err, &supplyErr) {
+		result.Status = "failed"
+		failure := "## ❌ Render check failed\n\n" + supplyErr.Error() + "\n"
+		return failure, failure, nil
+	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		result.Status = "failed"
@@ -127,7 +135,7 @@ func checkRender(binary, path string, restrictEgress bool, env []string, stderr 
 		return "", "", err
 	}
 	if result.Base != "" {
-		raw, diagnostics, err := runDiff(binary, path, result.Base, restrictEgress, env)
+		raw, diagnostics, err := runDiff(binary, path, result.Base, restrictEgress, env, supply.files)
 		if errors.As(err, &exitErr) {
 			result.Status = "failed"
 			posted, full := failureReport("flate diff", exitErr.ExitCode(), diagnostics, limits)
@@ -144,7 +152,7 @@ func checkRender(binary, path string, restrictEgress bool, env []string, stderr 
 			failure := fmt.Sprintf("## ❌ Render check failed\n\nThe diff output could not be read: %s.\n", diffReadReason(err))
 			return failure, failure, nil
 		}
-		rows, err := renderSecretChanges(binary, path, result.Base, restrictEgress, env)
+		rows, err := renderSecretChanges(binary, path, result.Base, restrictEgress, env, supply.files)
 		if err != nil {
 			result.Status = "partial"
 			result.SecretWarning = "Secrets could not be listed: " + err.Error() + "."

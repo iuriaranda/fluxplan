@@ -84,8 +84,8 @@ func secretOwner(labels map[string]string) owner {
 	return owner{}
 }
 
-func listSecrets(binary, path string, restrictEgress bool, env []string) ([]secretIdentity, error) {
-	cmd := flateCommand(binary, env, restrictEgress, "build", "--only-kinds=Secret", "-p", path, "-o", "json")
+func listSecrets(binary, path string, restrictEgress bool, env, supply []string) ([]secretIdentity, error) {
+	cmd := flateCommand(binary, env, restrictEgress, supply, "build", "--only-kinds=Secret", "-p", path, "-o", "json")
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, &secretListError{"could not start flate"}
@@ -110,7 +110,7 @@ func listSecrets(binary, path string, restrictEgress bool, env []string) ([]secr
 	return identities, nil
 }
 
-func renderSecretChanges(binary, path, base string, restrictEgress bool, env []string) ([]change, error) {
+func renderSecretChanges(binary, path, base string, restrictEgress bool, env, supply []string) ([]change, error) {
 	basePath, cleanup, err := extractSecretBase(path, base, env)
 	if err != nil {
 		return nil, err
@@ -124,11 +124,11 @@ func renderSecretChanges(binary, path, base string, restrictEgress bool, env []s
 		signal.Stop(signals)
 		stop()
 	}()
-	head, err := listSecrets(binary, path, restrictEgress, env)
+	head, err := listSecrets(binary, path, restrictEgress, env, supply)
 	if err != nil {
 		return nil, err
 	}
-	previous, err := listSecrets(binary, basePath, restrictEgress, env)
+	previous, err := listSecrets(binary, basePath, restrictEgress, env, supply)
 	if err != nil {
 		return nil, err
 	}
@@ -180,22 +180,7 @@ func extractSecretBase(path, base string, env []string) (string, func(), error) 
 	}
 	// The archive may contain Secret values, so keep it outside the checkout
 	// even when TMPDIR points into the working tree.
-	tempRoot, err := filepath.EvalSymlinks(os.TempDir())
-	if err != nil {
-		return "", nil, failure
-	}
-	tempRoot, err = filepath.Abs(tempRoot)
-	if err != nil {
-		return "", nil, failure
-	}
-	if rel, err := filepath.Rel(root, tempRoot); err == nil && filepath.IsLocal(rel) {
-		tempRoot = filepath.Dir(root)
-		if tempRoot == root {
-			return "", nil, failure
-		}
-	}
-	sweepBaseCopies(tempRoot)
-	dir, err := os.MkdirTemp(tempRoot, baseCopyPrefix)
+	dir, err := privateTempDir(root, baseCopyPrefix)
 	if err != nil {
 		return "", nil, failure
 	}
