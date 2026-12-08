@@ -34,9 +34,10 @@ func fixtureGit(t *testing.T, repo string, args ...string) {
 }
 
 type fakeFlate struct {
-	path string
-	argv string
-	env  string
+	path     string
+	argv     string
+	env      string
+	supplies string
 }
 
 func newFakeFlate(t *testing.T, stdout, stderr string, exitCode int) fakeFlate {
@@ -54,24 +55,46 @@ func fakeFlateCommands(t *testing.T, render, diff flateResult) fakeFlate {
 	return fakeFlateSecrets(t, "", render, diff, flateResult{stdout: "[]"}, flateResult{stdout: "[]"})
 }
 
-func fakeFlateSecrets(t *testing.T, repo string, render, diff, headSecrets, baseSecrets flateResult) fakeFlate {
+func fakeFlateSecrets(t *testing.T, repo string, render, diff, headSecrets, baseSecrets flateResult, supplied ...flateResult) fakeFlate {
 	t.Helper()
 	dir := t.TempDir()
 	fake := fakeFlate{
-		path: filepath.Join(dir, "flate"),
-		argv: filepath.Join(dir, "argv"),
-		env:  filepath.Join(dir, "env"),
+		path:     filepath.Join(dir, "flate"),
+		argv:     filepath.Join(dir, "argv"),
+		env:      filepath.Join(dir, "env"),
+		supplies: filepath.Join(dir, "supplies"),
+	}
+	var cases strings.Builder
+	for index, result := range supplied {
+		fmt.Fprintf(&cases, "%d)\n%s\n;;\n", index+1, result.shell())
 	}
 	script := fmt.Sprintf(`#!/bin/sh
 printf '%%s\n' "$@" >> %s
 {
-    /usr/bin/awk 'BEGIN { for (name in ENVIRON) print name }'
+    /usr/bin/awk 'BEGIN { for (name in ENVIRON) if (name ~ /^(GITHUB_TOKEN|ACTIONS_RUNTIME_TOKEN|ACTIONS_ID_TOKEN_REQUEST_TOKEN|FLATE_CACHE_DIR|FLATE_SKIP_KINDS|CUSTOM_SECRET)$/) print name }'
     [ "$PATH" = /usr/bin:/bin ] && printf '%%s\n' PATH-matches
     [ "$LC_ALL" = C ] && printf '%%s\n' LC_ALL-matches
     [ "$https_proxy" = http://proxy.example ] && printf '%%s\n' https_proxy-matches
 } >> %s
+documents=0
+record=%s
+index=0
+previous=
+for arg in "$@"; do
+    if [ "$previous" = --supply ]; then
+        while [ -e "$record.$index" ]; do
+            index=$((index+1))
+        done
+        /bin/cp "$arg" "$record.$index" || exit 99
+        documents=$((documents+$(/bin/grep -c '^apiVersion:' "$arg")))
+    fi
+    previous=$arg
+done
 case "$1" in
 test)
+case "$documents" in
+%s
+esac
 %s
 ;;
 diff)
@@ -85,7 +108,7 @@ else
 fi
 ;;
 esac
-`, shellQuote(fake.argv), shellQuote(fake.env), render.shell(), diff.shell(), shellQuote(repo), headSecrets.shell(), baseSecrets.shell())
+`, shellQuote(fake.argv), shellQuote(fake.env), shellQuote(fake.supplies), cases.String(), render.shell(), diff.shell(), shellQuote(repo), headSecrets.shell(), baseSecrets.shell())
 	require.NoError(t, os.WriteFile(fake.path, []byte(script), 0o755))
 	return fake
 }

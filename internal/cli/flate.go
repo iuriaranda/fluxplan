@@ -6,18 +6,21 @@ import (
 	"strings"
 )
 
-func flateCommand(binary string, env []string, restrictEgress bool, args ...string) *exec.Cmd {
+func flateCommand(binary string, env []string, restrictEgress bool, supply []string, args ...string) *exec.Cmd {
 	args = append(args, "--no-progress")
 	if restrictEgress {
 		args = append(args, "--restrict-egress")
+	}
+	for _, file := range supply {
+		args = append(args, "--supply", file)
 	}
 	cmd := exec.Command(binary, args...)
 	cmd.Env = flateEnv(env)
 	return cmd
 }
 
-func runDiff(binary, path, base string, restrictEgress bool, env []string) ([]byte, string, error) {
-	cmd := flateCommand(binary, env, restrictEgress, "diff", "-p", path, "--base", base, "-o", "json")
+func runDiff(binary, path, base string, restrictEgress bool, env, supply []string) ([]byte, string, error) {
+	cmd := flateCommand(binary, env, restrictEgress, supply, "diff", "-p", path, "--base", base, "-o", "json")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	output, err := cmd.Output()
