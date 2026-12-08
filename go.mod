@@ -2,6 +2,8 @@ module github.com/iuriaranda/fluxplan
 
 go 1.27
 
+toolchain go1.27.4
+
 require (
 	github.com/stretchr/testify v1.12.1
 	github.com/yannh/kubeconform v0.8.0
