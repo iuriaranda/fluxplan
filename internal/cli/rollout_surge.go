@@ -3,6 +3,8 @@ package cli
 import (
 	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 )
 
 func items(value any) []any {
@@ -16,6 +18,10 @@ func (w rolloutWorkload) reliesOnSurge() bool {
 	}
 	switch w.Kind {
 	case "Deployment":
+		if w.Replicas == nil {
+			surge, _ := strconv.Atoi(strings.TrimSuffix(w.MaxSurge, "%"))
+			return surge > 0
+		}
 		if *w.Replicas == 0 {
 			return false
 		}
@@ -37,57 +43,111 @@ func (w *rolloutWorkload) checkSurge(object any, index rolloutIndex) {
 		return
 	}
 	pod := field(object, "spec", "template", "spec")
-	if claim, mode := surgeClaim(pod, w.Namespace, index); mode != "" {
-		w.warn("surge-pvc", fmt.Sprintf("A surge pod may not start: it needs the %s volume %s, which the old pod still holds.", mode, inlineCode(claim)))
+	if claims, mode := w.surgeClaims(pod, index); len(claims) > 0 {
+		if len(claims) == 1 {
+			w.warn("surge-pvc", fmt.Sprintf("A surge pod may not start: it needs the %s volume %s, which the old pod still holds.", mode, claims[0]))
+		} else {
+			w.warn("surge-pvc", fmt.Sprintf("A surge pod may not start: it needs the %s volumes %s, which the old pod still holds.", mode, rolloutList(claims, 3)))
+		}
 	}
-	if port := surgeHostPort(pod); port != nil {
-		w.warn("surge-hostport", fmt.Sprintf("A surge pod may not start: container port %d uses a hostPort.", *port))
+	if ports := surgeHostPorts(pod); len(ports) == 1 {
+		w.warn("surge-hostport", fmt.Sprintf("A surge pod may not start: container port %s uses a hostPort.", ports[0]))
+	} else if len(ports) > 1 {
+		w.warn("surge-hostport", fmt.Sprintf("A surge pod may not start: container ports %s use hostPorts.", rolloutList(ports, 5)))
 	}
 	labels, _ := field(object, "spec", "template", "metadata", "labels").(map[string]any)
 	for _, term := range items(field(pod, "affinity", "podAntiAffinity", "requiredDuringSchedulingIgnoredDuringExecution")) {
-		if matchesPod(field(term, "labelSelector"), labels) {
-			w.warn("surge-antiaffinity", "A surge pod may not start: required pod anti-affinity keeps it off the old pod's node, so it needs another eligible node.")
-			break
+		if !matchesPodNamespace(term, w.Namespace) || !matchesPod(field(term, "labelSelector"), labels) {
+			continue
 		}
+		key, _ := field(term, "topologyKey").(string)
+		if key == "kubernetes.io/hostname" {
+			w.warn("surge-antiaffinity", "A surge pod may not start: required pod anti-affinity keeps it off the old pod's node, so it needs another eligible node.")
+		} else {
+			w.warn("surge-antiaffinity", fmt.Sprintf("A surge pod may not start: required pod anti-affinity with topology key %s keeps it out of the old pod's topology domain, so it needs another eligible domain.", inlineCode(key)))
+		}
+		break
 	}
+	var unready []string
 	for _, container := range items(field(pod, "containers")) {
 		if field(container, "readinessProbe") == nil {
 			name, _ := field(container, "name").(string)
-			w.warn("no-readiness", fmt.Sprintf("No readiness probe on container %s: the old pod can stop before the new one serves traffic.", inlineCode(name)))
+			unready = append(unready, inlineCode(name))
 		}
+	}
+	if len(unready) == 1 {
+		w.warn("no-readiness", fmt.Sprintf("No readiness probe on container %s: the old pod can stop before the new one serves traffic.", unready[0]))
+	} else if len(unready) > 1 {
+		w.warn("no-readiness", fmt.Sprintf("No readiness probe on containers %s: the old pod can stop before the new one serves traffic.", rolloutList(unready, 3)))
 	}
 }
 
-func surgeHostPort(pod any) *int {
+func rolloutList(values []string, limit int) string {
+	if len(values) <= limit {
+		return strings.Join(values, ", ")
+	}
+	return fmt.Sprintf("%s and %d more", strings.Join(values[:limit], ", "), len(values)-limit)
+}
+
+func surgeHostPorts(pod any) []string {
+	var ports []string
 	for _, group := range []string{"containers", "initContainers"} {
 		for _, container := range items(field(pod, group)) {
 			for _, port := range items(field(container, "ports")) {
-				if hostPort := integer(field(port, "hostPort")); hostPort != nil && *hostPort > 0 {
-					if containerPort := integer(field(port, "containerPort")); containerPort != nil {
-						return containerPort
-					}
-					return hostPort
+				hostPort := integer(field(port, "hostPort"))
+				if hostPort == nil || *hostPort == 0 {
+					continue
 				}
+				containerPort := integer(field(port, "containerPort"))
+				if containerPort == nil {
+					containerPort = hostPort
+				}
+				ports = append(ports, strconv.Itoa(*containerPort))
 			}
 		}
 	}
-	return nil
+	return ports
 }
 
-func surgeClaim(pod any, namespace string, index rolloutIndex) (string, string) {
+func (w rolloutWorkload) surgeClaims(pod any, index rolloutIndex) ([]string, string) {
+	var claims []string
+	var accessMode string
+	seen := make(map[string]bool)
 	for _, volume := range items(field(pod, "volumes")) {
 		claim, _ := field(volume, "persistentVolumeClaim", "claimName").(string)
-		if claim == "" {
+		if claim == "" || seen[claim] {
 			continue
 		}
-		modes := index[rolloutKey{"PersistentVolumeClaim", namespace, claim}].Spec.AccessModes
+		seen[claim] = true
+		modes := index[rolloutKey{"PersistentVolumeClaim", w.Namespace, claim}].Spec.AccessModes
 		for _, mode := range []string{"ReadWriteOncePod", "ReadWriteOnce"} {
-			if slices.Contains(modes, mode) {
-				return claim, mode
+			// A DaemonSet surges on the same node, where ReadWriteOnce permits both pods.
+			if !slices.Contains(modes, mode) || (w.Kind == "DaemonSet" && mode == "ReadWriteOnce") {
+				continue
 			}
+			claims = append(claims, inlineCode(claim))
+			if accessMode == "" {
+				accessMode = mode
+			} else if accessMode != mode {
+				accessMode = "exclusive"
+			}
+			break
 		}
 	}
-	return "", ""
+	return claims, accessMode
+}
+
+func matchesPodNamespace(term any, namespace string) bool {
+	namespaces := items(field(term, "namespaces"))
+	if len(namespaces) > 0 && !slices.Contains(namespaces, any(namespace)) {
+		return false
+	}
+	selector := field(term, "namespaceSelector")
+	if selector == nil {
+		return true
+	}
+	match, ok := selector.(map[string]any)
+	return ok && len(match) == 0
 }
 
 func matchesPod(value any, labels map[string]any) bool {

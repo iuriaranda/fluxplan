@@ -14,6 +14,14 @@ func renderRollout(r report, limit int) string {
 	out.WriteString("\n### Rollout impact\n\n")
 	summary := rollout.Summary
 	var counts []string
+	templateLabel := "template changes"
+	if summary.TemplateChanged == 1 {
+		templateLabel = "template change"
+	}
+	warningLabel := "warnings"
+	if summary.Warnings == 1 {
+		warningLabel = "warning"
+	}
 	for _, count := range []struct {
 		n     int
 		label string
@@ -21,7 +29,8 @@ func renderRollout(r report, limit int) string {
 		{summary.Rolls, "will roll"},
 		{summary.New, "new"},
 		{summary.Deleted, "deleted"},
-		{summary.Warnings, "warnings"},
+		{summary.TemplateChanged, templateLabel},
+		{summary.Warnings, warningLabel},
 	} {
 		if count.n > 0 {
 			counts = append(counts, fmt.Sprintf("%d %s", count.n, count.label))
@@ -40,6 +49,16 @@ func renderRollout(r report, limit int) string {
 			emoji = "🗑️"
 		case "template-changed":
 			action = "template changed, OnDelete (pods update only when deleted)"
+			if w.Kind == "StatefulSet" && w.Replicas == nil {
+				action += ", replicas unknown offline"
+			}
+			if w.partitionHoldsAllPods() {
+				unit := "pods"
+				if *w.Replicas == 1 {
+					unit = "pod"
+				}
+				action = fmt.Sprintf("template changed, partition %d keeps all %d %s on the old template", *w.Partition, *w.Replicas, unit)
+			}
 		}
 		fmt.Fprintf(&out, "- %s %s %s %s", emoji, plain(w.Kind), inlineCode(resourceName(w.Namespace, w.Name)), action)
 		if w.Strategy != "" && w.Action != "template-changed" {
@@ -50,7 +69,9 @@ func renderRollout(r report, limit int) string {
 			fmt.Fprintf(&out, "  - ⚠️ %s\n", warning.Message)
 		}
 	}
-	if remaining := len(rollout.Workloads) - len(workloads); remaining > 0 {
+	if remaining := len(rollout.Workloads) - len(workloads); remaining > 0 && len(workloads) == 0 {
+		fmt.Fprintf(&out, "\nAll %d workloads are in the full report.\n", remaining)
+	} else if remaining > 0 {
 		fmt.Fprintf(&out, "\nand %d more in the full report\n", remaining)
 	}
 	total := summary.Rolls + summary.New + summary.Deleted + summary.TemplateChanged
@@ -74,5 +95,27 @@ func (w rolloutWorkload) strategyDescription() string {
 	if w.Partition != nil {
 		details = append(details, fmt.Sprintf("partition %d", *w.Partition))
 	}
+	if w.Kind != "DaemonSet" && w.Replicas == nil {
+		details = append(details, "replicas unknown offline")
+	}
 	return strings.Join(details, ", ")
+}
+
+func fitRollout(r report, room int) string {
+	section := renderRollout(r, rolloutCommentLimit)
+	if len(section) <= room || r.Rollout == nil {
+		return section
+	}
+	// Keep the existing overflow fallback when the summary cannot fit even
+	// with every rollout entry omitted.
+	smallest := renderRollout(r, 0)
+	if len(smallest) > room {
+		return section
+	}
+	for limit := min(rolloutCommentLimit, len(r.Rollout.Workloads)) - 1; limit > 0; limit-- {
+		if candidate := renderRollout(r, limit); len(candidate) <= room {
+			return candidate
+		}
+	}
+	return smallest
 }

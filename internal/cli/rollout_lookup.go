@@ -11,6 +11,8 @@ import (
 
 const rolloutKinds = "--only-kinds=PersistentVolumeClaim,Kustomization,HelmRelease"
 
+var rolloutLookupLimit int64 = 64 << 20
+
 type rolloutResource struct {
 	Kind     string
 	Metadata struct {
@@ -27,14 +29,17 @@ type rolloutKey struct{ kind, namespace, name string }
 type rolloutIndex map[rolloutKey]rolloutResource
 
 func checkRollout(binary, path string, restrictEgress bool, env, supply []string, r *report) {
-	if len(r.rolloutOnly) == 0 && !slices.ContainsFunc(r.Changes, isWorkload) {
-		return
-	}
-	index, err := listRolloutResources(binary, path, restrictEgress, env, supply)
-	if err != nil {
-		r.RolloutWarning = "Rollout checks could not read PersistentVolumeClaims and Flux owners: " + err.Error() + "."
-		if r.Status == "ok" {
-			r.Status = "partial"
+	var index rolloutIndex
+	if slices.ContainsFunc(r.Changes, func(row change) bool {
+		return row.workload != nil && (row.Action == created || hasRolloutTemplateChange(row))
+	}) || slices.ContainsFunc(r.rolloutOnly, hasRolloutTemplateChange) {
+		var err error
+		index, err = listRolloutResources(binary, path, restrictEgress, env, supply)
+		if err != nil {
+			r.RolloutWarning = "Rollout checks could not read PersistentVolumeClaims and Flux owners: " + err.Error() + "."
+			if r.Status == "ok" {
+				r.Status = "partial"
+			}
 		}
 	}
 	r.analyzeRollout(index)
@@ -49,7 +54,7 @@ func listRolloutResources(binary, path string, restrictEgress bool, env, supply 
 	if err := cmd.Start(); err != nil {
 		return nil, errors.New("could not start flate")
 	}
-	input := &io.LimitedReader{R: stdout, N: 64 << 20}
+	input := &io.LimitedReader{R: stdout, N: rolloutLookupLimit}
 	index, readErr := readRolloutResources(input)
 	if input.N == 0 || (readErr != nil && !errors.Is(readErr, io.EOF)) {
 		_ = cmd.Process.Kill()

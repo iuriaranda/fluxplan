@@ -54,18 +54,18 @@ func TestRolloutStrategy(t *testing.T) {
 		warnings                                               []string
 	}{
 		{name: "deployment_unavailable", kind: "Deployment", spec: `"replicas":4,"strategy":{"rollingUpdate":{"maxUnavailable":"100%"}},`, action: "rolls", strategy: "RollingUpdate", replicas: rolloutInt(4), surge: "25%", unavailable: "100%", warnings: []string{"downtime-unavailable"}},
-		{name: "statefulset_single", kind: "StatefulSet", action: "rolls", strategy: "RollingUpdate", replicas: rolloutInt(1), warnings: []string{"downtime-statefulset"}},
+		{name: "statefulset_single", kind: "StatefulSet", spec: `"replicas":1,`, action: "rolls", strategy: "RollingUpdate", replicas: rolloutInt(1), warnings: []string{"downtime-statefulset"}},
 		{name: "statefulset_partition", kind: "StatefulSet", spec: `"replicas":2,"updateStrategy":{"rollingUpdate":{"partition":0}},`, action: "rolls", strategy: "RollingUpdate", replicas: rolloutInt(2), partition: rolloutInt(0)},
 		{name: "daemonset_default", kind: "DaemonSet", action: "rolls", strategy: "RollingUpdate", surge: "0", unavailable: "1"},
 		{name: "daemonset_on_delete", kind: "DaemonSet", spec: `"updateStrategy":{"type":"OnDelete"},`, action: "template-changed", strategy: "OnDelete"},
-		{name: "deployment_default_one", kind: "Deployment", action: "rolls", strategy: "RollingUpdate", replicas: rolloutInt(1), surge: "25%", unavailable: "25%"},
+		{name: "deployment_default_strategy", kind: "Deployment", action: "rolls", strategy: "RollingUpdate", surge: "25%", unavailable: "25%"},
 		{name: "deployment_default_three", kind: "Deployment", spec: `"replicas":3,`, action: "rolls", strategy: "RollingUpdate", replicas: rolloutInt(3), surge: "25%", unavailable: "25%"},
 		{name: "deployment_25_percent", kind: "Deployment", spec: `"replicas":4,`, action: "rolls", strategy: "RollingUpdate", replicas: rolloutInt(4), surge: "25%", unavailable: "25%"},
 		{name: "deployment_scaled_to_zero", kind: "Deployment", spec: `"replicas":0,"strategy":{"type":"Recreate"},`, action: "rolls", strategy: "Recreate", replicas: rolloutInt(0)},
-		{name: "deployment_zero_fenceposts", kind: "Deployment", spec: `"strategy":{"rollingUpdate":{"maxSurge":0,"maxUnavailable":"25%"}},`, action: "rolls", strategy: "RollingUpdate", replicas: rolloutInt(1), surge: "0", unavailable: "25%", warnings: []string{"downtime-unavailable"}},
+		{name: "deployment_zero_fenceposts", kind: "Deployment", spec: `"replicas":1,"strategy":{"rollingUpdate":{"maxSurge":0,"maxUnavailable":"25%"}},`, action: "rolls", strategy: "RollingUpdate", replicas: rolloutInt(1), surge: "0", unavailable: "25%", warnings: []string{"downtime-unavailable"}},
 		{name: "daemonset_explicit", kind: "DaemonSet", spec: `"updateStrategy":{"rollingUpdate":{"maxSurge":"25%","maxUnavailable":0}},`, action: "rolls", strategy: "RollingUpdate", surge: "25%", unavailable: "0"},
-		{name: "statefulset_on_delete", kind: "StatefulSet", spec: `"updateStrategy":{"type":"OnDelete"},`, action: "template-changed", strategy: "OnDelete", replicas: rolloutInt(1)},
-		{name: "deployment_recreate", kind: "Deployment", spec: `"strategy":{"type":"Recreate"},`, action: "rolls", strategy: "Recreate", replicas: rolloutInt(1), warnings: []string{"downtime-recreate"}},
+		{name: "statefulset_on_delete", kind: "StatefulSet", spec: `"replicas":1,"updateStrategy":{"type":"OnDelete"},`, action: "template-changed", strategy: "OnDelete", replicas: rolloutInt(1)},
+		{name: "deployment_recreate", kind: "Deployment", spec: `"strategy":{"type":"Recreate"},`, action: "rolls", strategy: "Recreate", warnings: []string{"downtime-recreate"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			old, next := rolloutTemplates(tc.spec, `"containers":[{"name":"api","readinessProbe":{}}]`)
@@ -157,7 +157,7 @@ func TestRolloutSurge(t *testing.T) {
 	const volume = `"volumes":[{"name":"data","persistentVolumeClaim":{"claimName":"data"}}],`
 	const rwo = `[{"kind":"PersistentVolumeClaim","metadata":{"name":"data","namespace":"apps"},"spec":{"accessModes":["ReadWriteOnce"]}}]`
 	const hostPort = `"initContainers":[{"name":"init","ports":[{"containerPort":8080,"hostPort":80}]}],`
-	const affinity = `"affinity":{"podAntiAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":[{"labelSelector":SELECTOR}]}},`
+	const affinity = `"affinity":{"podAntiAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":[{"topologyKey":"kubernetes.io/hostname","labelSelector":SELECTOR}]}},`
 
 	for _, tc := range []struct {
 		name, kind, strategy, extraPod, lookup string
@@ -174,7 +174,7 @@ func TestRolloutSurge(t *testing.T) {
 		{name: "anti_affinity_other_pods", extraPod: strings.Replace(affinity, "SELECTOR", `{"matchLabels":{"app":"web"}}`, 1)},
 		{name: "anti_affinity_no_selector", extraPod: strings.Replace(affinity, "SELECTOR", `null`, 1)},
 		{name: "no_max_surge", strategy: `"replicas":2,"strategy":{"rollingUpdate":{"maxSurge":0}},`, extraPod: volume + hostPort, lookup: rwo},
-		{name: "downtime_instead_of_surge", strategy: `"strategy":{"rollingUpdate":{"maxUnavailable":"100%"}},`, extraPod: volume + hostPort, lookup: rwo, warnings: []string{"downtime-unavailable"}},
+		{name: "downtime_instead_of_surge", strategy: `"replicas":1,"strategy":{"rollingUpdate":{"maxUnavailable":"100%"}},`, extraPod: volume + hostPort, lookup: rwo, warnings: []string{"downtime-unavailable"}},
 		{name: "recreate", strategy: `"strategy":{"type":"Recreate"},`, extraPod: volume + hostPort, lookup: rwo, warnings: []string{"downtime-recreate"}},
 		{name: "statefulset", kind: "StatefulSet", strategy: `"replicas":2,"volumeClaimTemplates":[{"metadata":{"name":"data"},"spec":{"accessModes":["ReadWriteOnce"]}}],`, extraPod: volume + hostPort, lookup: rwo},
 		{name: "daemonset_default", kind: "DaemonSet", extraPod: volume + hostPort, lookup: rwo},
@@ -211,7 +211,7 @@ func TestRolloutReadiness(t *testing.T) {
 		name, strategy string
 		want           []string
 	}{
-		{"surge", "", []string{"No readiness probe on container `api`: the old pod can stop before the new one serves traffic.", "No readiness probe on container `sidecar`: the old pod can stop before the new one serves traffic."}},
+		{"surge", "", []string{"No readiness probe on containers `api`, `sidecar`: the old pod can stop before the new one serves traffic."}},
 		{"no_surge", `"replicas":2,"strategy":{"rollingUpdate":{"maxSurge":0}},`, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -275,7 +275,7 @@ func TestRolloutCommentBudget(t *testing.T) {
 }
 
 func manyRollouts(count int) string {
-	old, next := rolloutTemplates("", `"containers":[{"name":"api","image":"example:before","readinessProbe":{}}]`)
+	old, next := rolloutTemplates(`"replicas":1,`, `"containers":[{"name":"api","image":"example:before","readinessProbe":{}}]`)
 	next = strings.Replace(next, "example:before", "example:after", 1)
 	rows := make([]string, 0, count)
 	for i := count - 1; i >= 0; i-- {
@@ -294,6 +294,9 @@ func TestRolloutFullCap(t *testing.T) {
 	full := readFile(t, filepath.Join(dir, "report-full.md"))
 	require.Contains(t, comment, "and 180 more in the full report")
 	require.Equal(t, 200, strings.Count(full, "- 🔄 Deployment"))
+	for _, output := range []string{comment, full} {
+		require.Contains(t, output, "5 workloads omitted by the 200-workload report limit.")
+	}
 }
 
 func TestRolloutLookupsAndSupply(t *testing.T) {
@@ -307,6 +310,10 @@ func TestRolloutLookupsAndSupply(t *testing.T) {
 		calls      int
 	}{
 		{"workload", rolloutDiff(rolloutRow("Deployment", "api", "changed", old, next)), []string{"--base", "main"}, 1},
+		{"replicas only", rolloutDiff(rolloutRow("Deployment", "api", "changed", old, strings.Replace(old, `"spec":{`, `"spec":{"replicas":3,`, 1))), []string{"--base", "main"}, 0},
+		{"deleted only", rolloutDiff(rolloutRow("Deployment", "api", "removed", old, "null")), []string{"--base", "main"}, 0},
+		{"new", rolloutDiff(rolloutRow("Deployment", "api", "added", "null", next)), []string{"--base", "main"}, 1},
+		{"on delete", rolloutDiff(rolloutRow("DaemonSet", "api", "changed", strings.Replace(old, `"spec":{`, `"spec":{"updateStrategy":{"type":"OnDelete"},`, 1), strings.Replace(next, `"spec":{`, `"spec":{"updateStrategy":{"type":"OnDelete"},`, 1))), []string{"--base", "main"}, 1},
 		{"without workload", rolloutDiff(strings.Replace(rolloutRow("Deployment", "api", "changed", old, next), `"apps/v1"`, `"other/v1"`, 1)), []string{"--base", "main"}, 0},
 		{"without base", rolloutDiff(rolloutRow("Deployment", "api", "changed", old, next)), nil, 0},
 	} {
@@ -340,13 +347,13 @@ func TestRolloutReferencedObjectsAreQuiet(t *testing.T) {
 
 func TestRolloutPublicReports(t *testing.T) {
 	const pod = `"containers":[{"name":"api","image":"rollout-image-canary","env":[{"name":"CANARY","value":"rollout-env-canary"}]}]`
-	old, next := rolloutTemplates("", pod)
+	old, next := rolloutTemplates(`"replicas":1,`, pod)
 	_, dir := runRollout(t, rolloutDiff(rolloutRow("Deployment", "api", "changed", old, next)), flateResult{stdout: "[]"})
 	comment := readFile(t, filepath.Join(dir, "comment.md"))
 	full := readFile(t, filepath.Join(dir, "report-full.md"))
 	changes := readFile(t, filepath.Join(dir, "changes.json"))
 	require.Equal(t, comment, full)
-	require.Contains(t, comment, "### Rollout impact\n\n1 will roll · 1 warnings\n\n")
+	require.Contains(t, comment, "### Rollout impact\n\n1 will roll · 1 warning\n\n")
 	require.Contains(t, comment, "Rollout warnings do not fail the run.")
 	require.Less(t, strings.Index(comment, "### Rollout impact"), strings.Index(comment, "### Live checks"))
 	require.JSONEq(t, `{"status":"ok","base":"main","changes":[],"suppressed":[],"rollout":{"summary":{"rolls":1,"new":0,"deleted":0,"templateChanged":0,"warnings":1},"workloads":[{"action":"rolls","kind":"Deployment","namespace":"apps","name":"api","owner":"Kustomization flux-system/apps","strategy":"RollingUpdate","replicas":1,"maxSurge":"25%","maxUnavailable":"25%","warnings":[{"code":"no-readiness","message":"No readiness probe on container \u0060api\u0060: the old pod can stop before the new one serves traffic."}]}]}}`, changes)
@@ -358,9 +365,9 @@ func TestRolloutPublicReports(t *testing.T) {
 }
 
 func TestRolloutCommentListsWarningsFirst(t *testing.T) {
-	old, next := rolloutTemplates("", `"containers":[{"name":"api","image":"example:before","readinessProbe":{}}]`)
+	old, next := rolloutTemplates(`"replicas":1,`, `"containers":[{"name":"api","image":"example:before","readinessProbe":{}}]`)
 	next = strings.Replace(next, "example:before", "example:after", 1)
-	recreateOld, recreateNext := rolloutTemplates(`"strategy":{"type":"Recreate"},`, `"containers":[{"name":"api","image":"example:before","readinessProbe":{}}]`)
+	recreateOld, recreateNext := rolloutTemplates(`"replicas":1,"strategy":{"type":"Recreate"},`, `"containers":[{"name":"api","image":"example:before","readinessProbe":{}}]`)
 	recreateNext = strings.Replace(recreateNext, "example:before", "example:after", 1)
 	rows := []string{rolloutRow("Deployment", "zz-recreate", "changed", recreateOld, recreateNext)}
 	for i := range 30 {

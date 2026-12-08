@@ -96,27 +96,45 @@ copy.
 ## Rollout impact
 
 With `--base`, fluxplan checks the offline diff for Deployment, StatefulSet,
-and DaemonSet pod template changes, including checksum annotations. Replica
-changes and updates to referenced ConfigMaps or Secrets leave the rollout
-section quiet when the pod template is unchanged. The section also lists
-new and deleted workloads and identifies `OnDelete` template changes.
-Workloads with warnings come first, so the comment's 20-line cap never hides
-them.
+and DaemonSet pod template changes. Fluxplan passes its own `--strip-attr` list
+to flate to omit Helm chart metadata while preserving checksum annotations
+for rollout analysis. A checksum-only change can trigger a rollout entry.
+The rendered diff table and details omit checksum annotations.
 
-The report shows update strategies and warns when a Recreate Deployment,
-a RollingUpdate Deployment that can take down all replicas at once, or a
-single-replica StatefulSet is expected to cause downtime. For rollouts that
-rely on a surge pod, it flags exclusive PVC access modes, host ports,
-required pod anti-affinity that matches the workload, and containers without
-readiness probes. It also flags changes held back by suspended Flux owners
-or a reconcile-disabled workload.
+The section lists new and deleted workloads, rolling template changes, and
+template changes held by `OnDelete` or by a StatefulSet partition that covers
+every replica. Replica-only changes and updates to referenced ConfigMaps or
+Secrets leave the rollout section quiet when the pod template is unchanged.
 
-When the diff contains a workload row, fluxplan makes one additional
+The report warns about Recreate Deployments, RollingUpdate Deployments that
+can take down all known replicas, and single-replica StatefulSets. When the
+manifest omits `spec.replicas`, the count is unknown offline and percentage
+limits are shown as configured. For rollouts that rely on a surge pod, the
+report checks exclusive PVC access modes, host ports, required pod
+anti-affinity, and missing readiness probes. A DaemonSet surge checks
+ReadWriteOncePod claims because both pods are on the same node.
+
+Anti-affinity warnings distinguish node-level separation
+(`kubernetes.io/hostname`) from other topology domains. A term must apply
+to the workload's namespace. An empty `namespaceSelector` matches all
+namespaces, and non-empty selectors require live namespace labels and are
+skipped offline. The report also flags suspended Flux owners and
+reconcile-disabled workloads.
+
+Each workload gets at most one warning per kind. Readiness and PVC warnings
+list up to three names, and host port warnings list up to five ports, with
+a count when more items are affected. Rollout warnings never fail the run.
+
+Fluxplan runs one extra
 `flate build --only-kinds=PersistentVolumeClaim,Kustomization,HelmRelease`
-call against the head checkout. If it fails, the report is partial and the
-checks that only use the diff still run. Rollout warnings never fail the run.
-The comment lists up to 20 workloads, and the full report and JSON list up
-to 200. Summary counts cover all findings.
+against the head checkout when a workload is new or its pod template changed.
+Replica-only and deletion-only diffs skip that lookup. If the lookup fails,
+the report is partial and checks that only use the diff still run.
+
+Workloads with warnings appear first. The posted comment lists up to 20
+workloads and drops entries from the end to fit `--max-comment-bytes`, keeping
+the summary counts and an omission note. The full report and JSON list up to
+200 workloads. Summary counts cover all findings.
 
 ## Placeholder inputs
 

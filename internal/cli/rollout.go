@@ -81,6 +81,11 @@ func field(value any, path ...string) any {
 	return value
 }
 
+func hasRolloutTemplateChange(row change) bool {
+	return row.Action == changed && row.workload != nil &&
+		!reflect.DeepEqual(rolloutTemplate(row.workload.old), rolloutTemplate(row.workload.new))
+}
+
 func (r *report) analyzeRollout(index rolloutIndex) {
 	rollout := &rolloutReport{Workloads: []rolloutWorkload{}}
 	for _, rows := range [][]change{r.Changes, r.rolloutOnly} {
@@ -94,7 +99,7 @@ func (r *report) analyzeRollout(index rolloutIndex) {
 				verdict = "new"
 				rollout.Summary.New++
 			case changed:
-				if reflect.DeepEqual(rolloutTemplate(row.workload.old), rolloutTemplate(row.workload.new)) {
+				if !hasRolloutTemplateChange(row) {
 					continue
 				}
 			case deleted:
@@ -113,7 +118,7 @@ func (r *report) analyzeRollout(index rolloutIndex) {
 				workload.describeStrategy(object)
 			}
 			if verdict == "rolls" {
-				if workload.Strategy == "OnDelete" {
+				if workload.Strategy == "OnDelete" || workload.partitionHoldsAllPods() {
 					workload.Action = "template-changed"
 					rollout.Summary.TemplateChanged++
 				} else {

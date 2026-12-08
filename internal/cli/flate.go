@@ -19,8 +19,16 @@ func flateCommand(binary string, env []string, restrictEgress bool, supply []str
 	return cmd
 }
 
+// diffStripAttrs mirrors the flate defaults except for checksum annotations,
+// which must reach rollout analysis before strip hides them from the diff.
+var diffStripAttrs = []string{"helm.sh/chart", "app.kubernetes.io/version", "chart"}
+
 func runDiff(binary, path, base string, restrictEgress bool, env, supply []string) ([]byte, string, error) {
-	cmd := flateCommand(binary, env, restrictEgress, supply, "diff", "-p", path, "--base", base, "-o", "json")
+	args := []string{"diff", "-p", path, "--base", base, "-o", "json"}
+	for _, attr := range diffStripAttrs {
+		args = append(args, "--strip-attr", attr)
+	}
+	cmd := flateCommand(binary, env, restrictEgress, supply, args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	output, err := cmd.Output()

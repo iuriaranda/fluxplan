@@ -129,7 +129,7 @@ func TestPlaceholderSupplyUsedByDiffAndSecretBuilds(t *testing.T) {
 	path, _, _ = strings.Cut(path, "\n")
 	supply := "--supply\n" + path + "\n"
 	test := "test\n-p\n" + repo + "\n--no-progress\n"
-	diff := "diff\n-p\n" + repo + "\n--base\nmain\n-o\njson\n--no-progress\n"
+	diff := "diff\n-p\n" + repo + "\n--base\nmain\n-o\njson\n--strip-attr\nhelm.sh/chart\n--strip-attr\napp.kubernetes.io/version\n--strip-attr\nchart\n--no-progress\n"
 	build := "build\n--only-kinds=Secret\n-p\n"
 	flags := "\n-o\njson\n--no-progress\n"
 	rest, found := strings.CutPrefix(argv, test+test+supply+"test\n-p\n")
@@ -363,7 +363,7 @@ func testPlaceholderBaseOnlySupply(t *testing.T, tempInsideCheckout bool) {
 	}
 	supply := "--supply\n" + path + "\n"
 	baseTest := "test\n-p\n" + base + "\n--no-progress\n"
-	diffCommand := "diff\n-p\n" + repo + "\n--base\nHEAD\n-o\njson\n--no-progress\n"
+	diffCommand := "diff\n-p\n" + repo + "\n--base\nHEAD\n-o\njson\n--strip-attr\nhelm.sh/chart\n--strip-attr\napp.kubernetes.io/version\n--strip-attr\nchart\n--no-progress\n"
 	build := "build\n--only-kinds=Secret\n-p\n"
 	flags := "\n-o\njson\n--no-progress\n"
 	require.Equal(t, base+"\n--no-progress\n"+baseTest+supply+diffCommand+supply+

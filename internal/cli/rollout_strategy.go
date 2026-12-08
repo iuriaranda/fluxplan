@@ -32,10 +32,6 @@ func integer(value any) *int {
 func (w *rolloutWorkload) describeStrategy(object any) {
 	if w.Kind != "DaemonSet" {
 		w.Replicas = integer(field(object, "spec", "replicas"))
-		if w.Replicas == nil {
-			one := 1
-			w.Replicas = &one
-		}
 	}
 	if w.Kind != "Deployment" && field(object, "spec", "updateStrategy", "type") == "OnDelete" {
 		w.Strategy = "OnDelete"
@@ -59,12 +55,19 @@ func (w *rolloutWorkload) describeStrategy(object any) {
 	}
 }
 
+func (w rolloutWorkload) partitionHoldsAllPods() bool {
+	return w.Kind == "StatefulSet" && w.Partition != nil && w.Replicas != nil && *w.Partition >= *w.Replicas
+}
+
 func (w *rolloutWorkload) checkDowntime() {
-	if w.Replicas == nil || *w.Replicas == 0 {
+	if w.Replicas != nil && *w.Replicas == 0 {
 		return
 	}
 	if w.Strategy == "Recreate" {
 		w.warn("downtime-recreate", "Downtime expected: the Recreate strategy stops every old pod first.")
+		return
+	}
+	if w.Replicas == nil {
 		return
 	}
 	if w.Kind == "StatefulSet" {

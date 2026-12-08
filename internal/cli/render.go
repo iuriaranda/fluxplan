@@ -46,8 +46,6 @@ func renderReport(r report, limits commentLimits) (posted, full string) {
 			out.WriteString("No rendered changes. Kustomizations and HelmReleases render the same as the base branch.\n")
 		}
 	}
-	summary := out.String()
-	out.Reset()
 	if r.Base != "" && len(r.Suppressed) > 0 {
 		out.WriteByte('\n')
 		for _, entry := range r.Suppressed {
@@ -55,8 +53,10 @@ func renderReport(r report, limits commentLimits) (posted, full string) {
 				plain(entry.Parent.label()), plain(entry.Reason))
 		}
 	}
+	summary := out.String()
+	out.Reset()
 	out.WriteString("\n### Live checks\n\nSkipped: offline mode. The live diff, capacity and live rollout facts need cluster access.\n")
-	postedSummary := summary + renderRollout(r, rolloutCommentLimit) + out.String()
+	postedSummary := summary + fitRollout(r, limits.bytes-len(summary)-out.Len()) + out.String()
 	fullSummary := summary + renderRollout(r, rolloutFullLimit) + out.String()
 	if len(r.Changes) > 0 {
 		var lastOwner string
