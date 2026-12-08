@@ -88,6 +88,8 @@ type report struct {
 	Base       string     `json:"base"`
 	Changes    []change   `json:"changes"`
 	Suppressed []withheld `json:"suppressed"`
+
+	SecretWarning string `json:"secretWarning,omitempty"`
 }
 
 func readDiff(raw []byte, r *report) error {
@@ -144,6 +146,11 @@ func readDiff(raw []byte, r *report) error {
 		}
 		r.Suppressed = append(r.Suppressed, doc.Suppressed...)
 	}
+	sortChanges(r)
+	return nil
+}
+
+func sortChanges(r *report) {
 	order := map[action]int{changed: 0, created: 1, deleted: 2}
 	slices.SortStableFunc(r.Changes, func(a, b change) int {
 		return cmp.Or(
@@ -153,7 +160,6 @@ func readDiff(raw []byte, r *report) error {
 			cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name),
 		)
 	})
-	return nil
 }
 
 func resourceName(namespace, name string) string {

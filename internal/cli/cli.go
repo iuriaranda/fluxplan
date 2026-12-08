@@ -144,6 +144,13 @@ func checkRender(binary, path string, restrictEgress bool, env []string, stderr 
 			failure := fmt.Sprintf("## ❌ Render check failed\n\nThe diff output could not be read: %s.\n", diffReadReason(err))
 			return failure, failure, nil
 		}
+		rows, err := renderSecretChanges(binary, path, result.Base, restrictEgress, env)
+		if err != nil {
+			result.SecretWarning = "Secrets could not be listed: " + err.Error() + "."
+		} else {
+			result.Changes = append(result.Changes, rows...)
+			sortChanges(result)
+		}
 	}
 	posted, full := renderReport(*result, limits)
 	return posted, full, nil

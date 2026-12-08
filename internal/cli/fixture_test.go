@@ -3,6 +3,7 @@ package cli_test
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -17,7 +18,19 @@ func fixtureRepo(t *testing.T) string {
 		"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources: [configmap.yaml]\n"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(path, "configmap.yaml"), []byte(
 		"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: example\n"), 0o644))
+	fixtureGit(t, path, "init", "-q", "-b", "main")
+	fixtureGit(t, path, "add", ".")
+	fixtureGit(t, path, "commit", "-qm", "base")
 	return path
+}
+
+func fixtureGit(t *testing.T, repo string, args ...string) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid"}, args...)...)
+	cmd.Dir = t.TempDir()
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + cmd.Dir}
+	output, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", output)
 }
 
 type fakeFlate struct {
@@ -37,6 +50,11 @@ type flateResult struct {
 }
 
 func fakeFlateCommands(t *testing.T, render, diff flateResult) fakeFlate {
+	t.Helper()
+	return fakeFlateSecrets(t, "", render, diff, flateResult{stdout: "[]"}, flateResult{stdout: "[]"})
+}
+
+func fakeFlateSecrets(t *testing.T, repo string, render, diff, headSecrets, baseSecrets flateResult) fakeFlate {
 	t.Helper()
 	dir := t.TempDir()
 	fake := fakeFlate{
@@ -59,8 +77,15 @@ test)
 diff)
 %s
 ;;
+build)
+if [ "$4" = %s ]; then
+%s
+else
+%s
+fi
+;;
 esac
-`, shellQuote(fake.argv), shellQuote(fake.env), render.shell(), diff.shell())
+`, shellQuote(fake.argv), shellQuote(fake.env), render.shell(), diff.shell(), shellQuote(repo), headSecrets.shell(), baseSecrets.shell())
 	require.NoError(t, os.WriteFile(fake.path, []byte(script), 0o755))
 	return fake
 }

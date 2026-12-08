@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"html"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -16,21 +17,36 @@ func renderReport(r report, limits commentLimits) (posted, full string) {
 		out.WriteString("Skipped: no base revision was given (`--base` or FLUXPLAN_BASE).\n")
 	} else {
 		fmt.Fprintf(&out, "Base %s · offline\n\n", inlineCode(r.Base))
-		out.WriteString("Secrets and CustomResourceDefinitions are not in this diff. Checksum annotations and Helm chart metadata are omitted.\n\n")
+		if slices.ContainsFunc(r.Changes, isSecretRow) {
+			out.WriteString("CustomResourceDefinitions are not in this diff. Secrets are listed by name only, and Secret value changes are never shown. ")
+		} else {
+			out.WriteString("Secrets and CustomResourceDefinitions are not in this diff. ")
+		}
+		out.WriteString("Checksum annotations and Helm chart metadata are omitted.\n\n")
 		counts := make(map[action]int)
 		for _, row := range r.Changes {
 			counts[row.Action]++
 		}
 		fmt.Fprintf(&out, "**%d created / %d changed / %d deleted**\n\n", counts[created], counts[changed], counts[deleted])
-		if len(r.Changes) == 0 {
-			out.WriteString("No rendered changes. Kustomizations and HelmReleases render the same as the base branch.\n")
-		} else {
+		if len(r.Changes) > 0 {
 			out.WriteString("| | Kind | Namespace/Name | Owner | What changed |\n| --- | --- | --- | --- | --- |\n")
 			for _, row := range r.Changes {
 				name := inlineCode(resourceName(row.Namespace, row.Name))
 				fmt.Fprintf(&out, "| %s | %s | %s | %s | %s |\n",
 					actionLabel(row.Action), cell(plain(row.Kind)), cell(name), cell(plain(row.Owner.label())), cell(plain(row.WhatChanged)))
 			}
+		}
+		if r.SecretWarning != "" {
+			if len(r.Changes) > 0 {
+				out.WriteByte('\n')
+			}
+			fmt.Fprintf(&out, "⚠️ %s\n", r.SecretWarning)
+		}
+		if len(r.Changes) == 0 {
+			if r.SecretWarning != "" {
+				out.WriteByte('\n')
+			}
+			out.WriteString("No rendered changes. Kustomizations and HelmReleases render the same as the base branch.\n")
 		}
 		if len(r.Suppressed) > 0 {
 			out.WriteByte('\n')
@@ -43,10 +59,13 @@ func renderReport(r report, limits commentLimits) (posted, full string) {
 	out.WriteString("\n### Live checks\n\nSkipped: offline mode. The live diff, capacity and live rollout facts need cluster access.\n")
 	if len(r.Changes) > 0 {
 		var lastOwner string
-		for i, row := range r.Changes {
+		for _, row := range r.Changes {
+			if isSecretRow(row) {
+				continue
+			}
 			var header strings.Builder
 			label := row.Owner.label()
-			if i == 0 || label != lastOwner {
+			if len(details) == 0 || label != lastOwner {
 				fmt.Fprintf(&header, "\n#### %s\n", plain(label))
 				lastOwner = label
 			}
