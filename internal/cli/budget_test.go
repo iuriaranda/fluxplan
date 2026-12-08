@@ -115,7 +115,7 @@ func requireBalancedFences(t *testing.T, markdown string) {
 }
 
 func TestTruncatedDiffClosesFence(t *testing.T) {
-	code, dir, _, stderr := runOffline(t, longFencedDiff(t), nil, nil)
+	code, dir, _, stderr := runOffline(t, longFencedDiff(t), []string{"--max-comment-bytes", "6000"}, nil)
 	require.Zero(t, code, stderr)
 	comment := readFile(t, filepath.Join(dir, "comment.md"))
 	require.Contains(t, comment, "``````yaml\n")
@@ -222,7 +222,7 @@ func TestFailureLogRespectsCommentBudget(t *testing.T) {
 	headline, _, _ := strings.Cut(comment, "\n")
 	require.Equal(t, "## ❌ Render check failed", headline)
 	require.Contains(t, comment, "first error\ncontext 漢🌱\n")
-	require.NotContains(t, comment, "last error")
+	require.Contains(t, comment, "\nlast error\n```\n")
 	require.Contains(t, comment, "_Log truncated. The full output is in the full report._")
 	require.Contains(t, comment, "[full report](<https://example.com/report>)")
 	requireBalancedFences(t, comment)
@@ -241,4 +241,89 @@ func TestSmallDiffProducesIdenticalReports(t *testing.T) {
 	require.Contains(t, comment, "end-of-full-value")
 	require.NotContains(t, comment, "_Diff truncated.")
 	require.NotContains(t, comment, "_Some diffs are shortened")
+}
+
+func manyConfigMaps(count int) flateResult {
+	var changes []string
+	for i := range count {
+		changes = append(changes, fmt.Sprintf(`{"status":"added","kind":"ConfigMap","name":"cm-%04d","new":{"data":{"k":"v"}}}`, i))
+	}
+	return flateResult{stdout: `{"changes":[` + strings.Join(changes, ",") + `]}`}
+}
+
+func TestReportThatFitsTheBudgetKeepsDetails(t *testing.T) {
+	code, dir, _, stderr := runOffline(t, manyConfigMaps(363), nil, nil)
+	require.Zero(t, code, stderr)
+	comment := readFile(t, filepath.Join(dir, "comment.md"))
+	full := readFile(t, filepath.Join(dir, "report-full.md"))
+	require.Greater(t, len(full), 59600, "fixture should sit between the budget minus the margin and the budget")
+	require.LessOrEqual(t, len(full), 60000)
+	require.Equal(t, full, comment)
+	require.Contains(t, comment, "### Details")
+	require.NotContains(t, comment, "Details section was omitted")
+}
+
+func TestOmittedNoteFitsLongReportURL(t *testing.T) {
+	diff, _ := budgetDiff(t, "configuration line", 5000)
+	_, dir, _, _ := runOffline(t, diff, nil, nil)
+	summary, _, found := strings.Cut(readFile(t, filepath.Join(dir, "report-full.md")), "\n### Details\n")
+	require.True(t, found)
+	budget := len(summary) + 200
+	url := "https://example.com/" + strings.Repeat("a", 900)
+	code, dir, _, stderr := runOffline(t, diff, []string{"--max-comment-bytes", strconv.Itoa(budget), "--report-url", url}, nil)
+	require.Zero(t, code, stderr)
+	comment := readFile(t, filepath.Join(dir, "comment.md"))
+	require.LessOrEqual(t, len(comment), budget)
+	require.True(t, strings.HasPrefix(comment, summary))
+	require.NotContains(t, comment, "### Details")
+}
+
+func failureComment(t *testing.T, log string, budget int) (comment, full string) {
+	t.Helper()
+	fake := newFakeFlate(t, "", log, 7)
+	dir := t.TempDir()
+	var stdout, stderr bytes.Buffer
+	args := []string{"--flate", fake.path, "--path", fixtureRepo(t), "--output-dir", dir,
+		"--max-comment-bytes", strconv.Itoa(budget), "--report-url", "https://example.com/report"}
+	require.Equal(t, 1, cli.Run(args, nil, &stdout, &stderr), stderr.String())
+	return readFile(t, filepath.Join(dir, "comment.md")), readFile(t, filepath.Join(dir, "report-full.md"))
+}
+
+func TestFailureCommentHonoursTinyBudgets(t *testing.T) {
+	log := "first error\n" + strings.Repeat("context\n", 500) + "last error\n"
+	for _, budget := range []int{400, 250, 160, 100, 40, 10} {
+		t.Run(strconv.Itoa(budget), func(t *testing.T) {
+			comment, full := failureComment(t, log, budget)
+			require.LessOrEqual(t, len(comment), budget)
+			require.True(t, utf8.ValidString(comment))
+			require.Contains(t, full, "last error")
+			if budget >= 100 {
+				require.True(t, strings.HasPrefix(comment, "## ❌ Render check failed\n"))
+			}
+		})
+	}
+}
+
+func TestFailureLogKeepsHeadAndTail(t *testing.T) {
+	log := "first error\n" + strings.Repeat("context 漢🌱\n", 5000) + "last error\n"
+	comment, full := failureComment(t, log, 3000)
+	require.LessOrEqual(t, len(comment), 3000)
+	require.Contains(t, comment, "first error\ncontext")
+	require.Contains(t, comment, "context 漢🌱\nlast error\n```\n")
+	require.Regexp(t, `\n… [0-9]+ lines? omitted …\n`, comment)
+	require.Contains(t, comment, "_Log truncated.")
+	requireBalancedFences(t, comment)
+	require.True(t, strings.Contains(full, log), "full report is missing the complete log")
+}
+
+func TestClippedDiffIgnoresInlineCodeThatStartsWithBackticks(t *testing.T) {
+	long := strings.Repeat("x", 9000)
+	diff := flateResult{stdout: `{"changes":[{"status":"changed","kind":"ConfigMap","name":"app",
+		"old":{"data":{}},"new":{"data":{"a":"` + "```x```" + `","b":"` + long + `"}}}]}`}
+	code, dir, _, stderr := runOffline(t, diff, []string{"--max-comment-bytes", "5000"}, nil)
+	require.Zero(t, code, stderr)
+	comment := readFile(t, filepath.Join(dir, "comment.md"))
+	require.Contains(t, comment, "_Diff truncated.")
+	require.Contains(t, comment, "```x```")
+	require.NotContains(t, comment, "\n````\n", "inline code was mistaken for a fence and closed")
 }

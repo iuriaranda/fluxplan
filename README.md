@@ -38,7 +38,7 @@ The comment budget counts UTF-8 bytes. fluxplan shortens individual diffs,
 then omits diff bodies or the Details section as needed. The summary table,
 warnings, and live checks are always included. If the summary alone exceeds
 the budget, `comment.md` contains the complete summary and a notice and can
-exceed the budget. Long rendering logs are shortened in `comment.md` as well.
+exceed the budget. Long rendering logs keep their first and last lines in `comment.md`, with a marker for the omitted lines.
 `report-full.md` keeps every diff and the full rendering log. Pass the URL of
 the uploaded report artifact with `--report-url` to link to it from truncation
 notices.
