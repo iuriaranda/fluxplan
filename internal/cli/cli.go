@@ -53,7 +53,11 @@ func Run(args, env []string, stdout, stderr io.Writer) int {
 	})
 	parseErr := flags.Parse(args)
 	if value, ok := settings["FLUXPLAN_REDACT_KEYS"]; ok && len(patterns) == 0 {
-		patterns = strings.Split(value, "\n")
+		for line := range strings.SplitSeq(value, "\n") {
+			if pattern := strings.TrimSpace(line); pattern != "" {
+				patterns = append(patterns, pattern)
+			}
+		}
 	}
 	redact, invalid := configuredRedactor(patterns)
 	if invalid != 0 {

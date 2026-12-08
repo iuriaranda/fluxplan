@@ -10,19 +10,28 @@ import (
 
 const redacted = "[redacted]"
 const credentialSuffixes = "password|passwd|secret|token|private[-_]?key|client[-_]?secret|authorization|api[-_]?key|access[-_]?key|credentials?"
+const urlUserPrefix = `[^:/@?#\s"'<>\\]*:`
+const urlScheme = `[A-Za-z][A-Za-z0-9+.-]*://`
 const keyPrefix = `[\w.-]*`
 
 var (
-	ageBlock  = regexp.MustCompile(`(?s)-----BEGIN AGE ENCRYPTED FILE-----.*?(?:-----END AGE ENCRYPTED FILE-----|\z)`)
-	ageKey    = regexp.MustCompile(`AGE-SECRET-KEY-1[0-9A-Z]+`)
-	sopsValue = regexp.MustCompile(`ENC\[[^\]]*\]|ENC\[[^\]\r\n]*`)
-	pemKey    = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\z)`)
+	urlUserinfo = regexp.MustCompile(`(` + urlScheme + urlUserPrefix + `)[^/@?#\s"'<>\\]+(@)`)
+	ageBlock    = regexp.MustCompile(`(?s)-----BEGIN AGE ENCRYPTED FILE-----.*?(?:-----END AGE ENCRYPTED FILE-----|\z)`)
+	ageKey      = regexp.MustCompile(`AGE-SECRET-KEY-1[0-9A-Z]+`)
+	sopsValue   = regexp.MustCompile(`ENC\[[^\]]*\]|ENC\[[^\]\r\n]*`)
+	pemKey      = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\z)`)
 )
 
 var (
-	pairKey   = regexp.MustCompile(`([\w.-]+)["']?[ \t]*[:=][ \t]*`)
-	pairValue = regexp.MustCompile(`^(?:"(?:[^"\\\r\n]|\\[^\r\n])*"|'[^'\r\n]*'|(?:[^\s\\]|\\[^nrt\s])+)`)
-	authValue = regexp.MustCompile(`(?i)^(?:Bearer|Basic)[ \t]+[^\s]+`)
+	pairKey      = regexp.MustCompile(urlScheme + urlUserPrefix + `\[redacted\]@|([\w.-]+)(?:\\?["'])?[ \t]*[:=][ \t]*`)
+	pairValue    = regexp.MustCompile(`^(?:\\"(?:[^"\\\r\n]|\\\\\\"|\\\\)*\\"|"(?:[^"\\\r\n]|\\[^\r\n])*"|'[^'\r\n]*'|(?:[^\s\\]|\\[^nrt\s])+)`)
+	blockHeader  = regexp.MustCompile(`^[|>](?:[+-][1-9]?|[1-9][+-]?)?[ \t]*(?:#[^\r\n]*?)?(\r?\n|\\+n)`)
+	envName      = regexp.MustCompile(`^(?:"[[:word:]./-]+"|'[[:word:]./-]+'|[[:word:]./-]+)`)
+	envNextLine  = regexp.MustCompile(`^[ \t]*(?:#[^\r\n]*?)?(\r?\n|\\+n)( *)(?:"value"|'value'|value)[ \t]*:[ \t]*`)
+	envLineStart = regexp.MustCompile(`^( *)(?:- )?["']?$`)
+	flowToken    = regexp.MustCompile(`"(?:[^"\\\r\n]|\\[^\r\n])*"|'(?:[^'\r\n]|'')*'|[{}\[\],:]`)
+	flowValueKey = regexp.MustCompile(`^[ \t]*(?:"value"|'value'|value)[ \t]*:[ \t]*`)
+	authValue    = regexp.MustCompile(`(?i)^(?:Bearer|Basic)[ \t]+[^\s]+`)
 )
 
 type redactor struct {
@@ -69,16 +78,46 @@ func (r *redactor) redactText(text string, markdown bool) string {
 	for _, pattern := range []*regexp.Regexp{ageBlock, ageKey, sopsValue, pemKey} {
 		text = pattern.ReplaceAllLiteralString(text, redacted)
 	}
+	text = urlUserinfo.ReplaceAllStringFunc(text, func(match string) string {
+		parts := urlUserinfo.FindStringSubmatch(match)
+		if strings.HasPrefix(match[len(parts[1]):], "$") {
+			// A variable reference such as ${DB_PASSWORD} is not a credential.
+			return match
+		}
+		return parts[1] + redacted + parts[2]
+	})
 	var out strings.Builder
 	written, offset := 0, 0
+	var envValues map[int]bool
 	for {
 		match := pairKey.FindStringSubmatchIndex(text[offset:])
 		if match == nil {
 			break
 		}
-		key := text[offset+match[2] : offset+match[3]]
+		if match[2] < 0 {
+			offset += match[1]
+			continue
+		}
+		keyStart := offset + match[2]
+		key := text[keyStart : offset+match[3]]
 		offset += match[1]
-		if !r.key.MatchString(key) {
+		if key == "name" {
+			if start, flow := r.envValueStart(text, keyStart, offset); start > 0 {
+				if envValues == nil {
+					envValues = make(map[int]bool)
+				}
+				envValues[start] = flow
+			}
+		}
+		flow, envValue := envValues[offset]
+		delete(envValues, offset)
+		if !envValue && !r.key.MatchString(key) {
+			continue
+		}
+		if end, marker, ok := credentialBlock(text, offset); ok {
+			out.WriteString(text[written:offset])
+			out.WriteString(marker)
+			written, offset = end, end
 			continue
 		}
 		tail := text[offset:]
@@ -86,7 +125,9 @@ func (r *redactor) redactText(text string, markdown bool) string {
 		if strings.HasSuffix(strings.ToLower(key), "authorization") {
 			value = authValue.FindString(tail)
 		}
-		if value == "" {
+		if envValue {
+			value = envScalar(tail, flow)
+		} else if value == "" {
 			value = pairValue.FindString(tail)
 		}
 		if value == "" || value == "true" || value == "false" {
@@ -100,20 +141,164 @@ func (r *redactor) redactText(text string, markdown bool) string {
 			continue
 		}
 		out.WriteString(text[written:offset])
-		quote := value[0]
-		quoted := len(value) >= 2 && (quote == '"' || quote == '\'') && value[len(value)-1] == quote
-		if quoted {
-			out.WriteByte(quote)
+		quote := ""
+		switch {
+		case strings.HasPrefix(value, `\"`) && strings.HasSuffix(value, `\"`):
+			quote = `\"`
+		case len(value) >= 2 && (value[0] == '"' || value[0] == '\'') && value[len(value)-1] == value[0]:
+			quote = value[:1]
 		}
+		out.WriteString(quote)
 		out.WriteString(redacted)
-		if quoted {
-			out.WriteByte(quote)
-		}
+		out.WriteString(quote)
 		offset += len(value)
 		written = offset
 	}
 	out.WriteString(text[written:])
 	return out.String()
+}
+
+// envValueStart finds a value on the next YAML line or in the same flow map.
+func (r *redactor) envValueStart(text string, keyStart, nameStart int) (int, bool) {
+	name := envName.FindString(text[nameStart:])
+	if name == "" || !r.credentialKey(strings.Trim(name, `"'`)) {
+		return 0, false
+	}
+	nameEnd := nameStart + len(name)
+	lineStart := strings.LastIndexByte(text[:keyStart], '\n') + 1
+	if previous := strings.LastIndex(text[lineStart:keyStart], `\n`); previous >= 0 {
+		lineStart += previous + 2
+	}
+	prefix := text[lineStart:keyStart]
+	if indent := envLineStart.FindStringSubmatch(prefix); indent != nil {
+		next := envNextLine.FindStringSubmatch(text[nameEnd:])
+		if next != nil {
+			want := len(indent[1])
+			if strings.HasPrefix(prefix[want:], "- ") {
+				want += 2
+			}
+			if len(next[2]) == want {
+				return nameEnd + len(next[0]), false
+			}
+		}
+	}
+	prefix = strings.TrimRight(strings.TrimSuffix(strings.TrimSuffix(prefix, `"`), "'"), " \t")
+	if strings.HasSuffix(prefix, "{") || strings.HasSuffix(prefix, ",") && strings.Contains(prefix, "{") {
+		line, _, _ := strings.Cut(text[nameEnd:], "\n")
+		if strings.HasPrefix(strings.TrimLeft(line, " \t"), ",") {
+			if start := flowEnvValue(line); start != 0 {
+				return nameEnd + start, true
+			}
+		}
+	}
+	return 0, false
+}
+
+// flowEnvValue skips nested collections and quoted scalars when locating siblings.
+func flowEnvValue(line string) int {
+	depth := 0
+	for _, token := range flowToken.FindAllStringIndex(line, -1) {
+		switch line[token[0]] {
+		case '{', '[':
+			depth++
+		case '}', ']':
+			if depth == 0 {
+				return 0
+			}
+			depth--
+		case ',':
+			if depth == 0 {
+				if key := flowValueKey.FindString(line[token[1]:]); key != "" {
+					return token[1] + len(key)
+				}
+			}
+		}
+	}
+	return 0
+}
+
+func envScalar(tail string, flow bool) string {
+	// Keep the existing quote handling for quoted values.
+	if strings.HasPrefix(tail, `"`) || strings.HasPrefix(tail, "'") || strings.HasPrefix(tail, `\"`) {
+		return pairValue.FindString(tail)
+	}
+	tail, _, _ = strings.Cut(tail, "\n")
+	tail, _, _ = strings.Cut(tail, `\n`)
+	if flow {
+		if end := strings.IndexAny(tail, ",}"); end >= 0 {
+			tail = tail[:end]
+		}
+	}
+	if comment := strings.Index(tail, " #"); comment >= 0 {
+		tail = tail[:comment]
+	}
+	return strings.TrimRight(tail, " \t\r")
+}
+
+// credentialBlock keeps the header and replaces the body at its first non-blank indentation.
+func credentialBlock(text string, start int) (int, string, bool) {
+	header := blockHeader.FindStringSubmatch(text[start:])
+	if header == nil {
+		return 0, "", false
+	}
+	separator := header[1]
+	lineStart := strings.LastIndexByte(text[:start], '\n') + 1
+	if separator[0] == '\\' {
+		if previous := strings.LastIndex(text[lineStart:start], separator); previous >= 0 {
+			lineStart += previous + len(separator)
+		} else if text[lineStart] == '"' {
+			lineStart++
+		}
+	}
+	line := text[lineStart:start]
+	content := strings.TrimLeft(line, " ")
+	indent := len(line) - len(content)
+	if strings.HasPrefix(content, "- ") {
+		indent += 2
+	}
+	bodyStart := start + len(header[0])
+	body := text[bodyStart:]
+	if separator[0] == '\\' {
+		// The closing quote belongs to the surrounding display string.
+		for i := 0; i < len(body); i++ {
+			if body[i] == '\\' {
+				i++
+			} else if body[i] == '"' {
+				body = body[:i]
+				break
+			}
+		}
+	} else {
+		separator = "\n"
+	}
+	end, pad := 0, ""
+	for end < len(body) {
+		line, _, more := strings.Cut(body[end:], separator)
+		if strings.TrimSpace(line) != "" {
+			spaces := len(line) - len(strings.TrimLeft(line, " "))
+			if spaces <= indent {
+				break
+			}
+			if pad == "" {
+				pad = line[:spaces]
+			}
+		}
+		end += len(line)
+		if more {
+			end += len(separator)
+		} else {
+			end = len(body)
+		}
+	}
+	if pad == "" {
+		// An empty block already has no body to redact.
+		return bodyStart, header[0], true
+	}
+	marker := header[0] + pad + redacted
+	if strings.HasSuffix(body[:end], separator) {
+		marker += header[1]
+	}
+	return bodyStart + end, marker, true
 }
 
 func (r *redactor) report(input report) report {
@@ -144,9 +329,10 @@ func (r *redactor) report(input report) report {
 		for j := range row.Edits {
 			edit := &row.Edits[j]
 			sensitive := r.credentialPath(edit.Path)
+			path := edit.Path
 			edit.Path = r.text(edit.Path)
-			edit.Old = r.value(edit.Old, sensitive)
-			edit.New = r.value(edit.New, sensitive)
+			edit.Old = r.value(edit.Old, sensitive || r.credentialKey(edit.valueNames[0]) || r.pluralList(path, edit.Old))
+			edit.New = r.value(edit.New, sensitive || r.credentialKey(edit.valueNames[1]) || r.pluralList(path, edit.New))
 		}
 	}
 	out.Suppressed = slices.Clone(out.Suppressed)
@@ -165,8 +351,20 @@ func (r *redactor) credentialPath(path string) bool {
 	}
 	if bracket := strings.LastIndex(path, "["); bracket >= 0 && strings.HasSuffix(path, "]") {
 		path = path[:bracket]
+		return r.credentialKey(path) || r.pluralList(path, []any{})
 	}
-	return r.key.MatchString(path[strings.LastIndex(path, ".")+1:])
+	return r.credentialKey(path)
+}
+
+// pluralList reports a list under a plural credential key such as tokens.
+func (r *redactor) pluralList(key string, item any) bool {
+	_, list := item.([]any)
+	return list && strings.HasSuffix(key, "s") && r.credentialKey(strings.TrimSuffix(key, "s"))
+}
+
+func (r *redactor) credentialKey(key string) bool {
+	segment := key[strings.LastIndexAny(key, "./")+1:]
+	return segment != "" && r.key.MatchString(segment)
 }
 
 func (r *redactor) owner(o owner) owner {
@@ -177,14 +375,15 @@ func (r *redactor) value(value any, sensitive bool) any {
 	switch value := value.(type) {
 	case map[string]any:
 		out := make(map[string]any, len(value))
+		name, _ := value["name"].(string)
 		for key, item := range value {
-			out[r.text(key)] = r.value(item, r.key.MatchString(key))
+			out[r.text(key)] = r.value(item, r.credentialKey(key) || r.pluralList(key, item) || key == "value" && r.credentialKey(name))
 		}
 		return out
 	case []any:
 		out := make([]any, len(value))
 		for i, item := range value {
-			out[i] = r.value(item, false)
+			out[i] = r.value(item, sensitive)
 		}
 		return out
 	case string:

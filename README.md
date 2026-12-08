@@ -116,14 +116,20 @@ Values behind placeholders and changes to those values are not shown.
 fluxplan redacts SOPS `ENC[...]` values, age encrypted blocks and private
 keys, PEM private key blocks, and credential-like key/value pairs. It matches
 credential keys by case-insensitive suffixes such as `password`, `token`,
-and `api_key`. Booleans such as `automountServiceAccountToken: true` are never
-redacted. Redaction applies to the comment, the full report,
+and `api_key`, including the final part of namespaced keys such as
+`vault.example.com/api-key`. Redaction covers YAML block scalar bodies,
+including escaped multiline text, and string and number items in credential
+arrays. Booleans such as `automountServiceAccountToken: true` stay visible.
+For environment entries, a credential-like `name` hides its `value` and
+leaves `valueFrom` visible. URL passwords are redacted while usernames and
+hosts stay visible. Redaction applies to the comment, the full report,
 `changes.json`, stdout, and stderr, including renderer failure logs.
 
 Repeat `--redact-key PATTERN` to add RE2 key suffix patterns, or set
-`FLUXPLAN_REDACT_KEYS` to patterns separated by newlines. If you supply the
-flag, its patterns replace the environment list. Both options extend the
-built-in suffixes.
+`FLUXPLAN_REDACT_KEYS` to one pattern per line. Surrounding whitespace is
+trimmed, including carriage returns in CRLF lines, and blank lines are
+ignored. If you supply the flag, its patterns replace the environment list.
+Both options extend the built-in suffixes.
 
 Redaction is best effort for plaintext credentials outside Secret objects,
 including those in ConfigMaps, container arguments, and environment variables.
