@@ -181,7 +181,14 @@ func TestRolloutAntiAffinityTopologyAndNamespaces(t *testing.T) {
 		{"other namespace plus unknown selector", "kubernetes.io/hostname", `,"namespaces":["other"],"namespaceSelector":{"matchLabels":{"team":"apps"}}`, ""},
 		{"selector that is not a mapping", "kubernetes.io/hostname", `,"namespaceSelector":"all"`, ""},
 		{"unknown namespaces", "kubernetes.io/hostname", `,"namespaceSelector":{"matchLabels":{"team":"apps"}}`, ""},
-		{"unknown selector with matching namespace", "kubernetes.io/hostname", `,"namespaces":["apps"],"namespaceSelector":{"matchLabels":{"team":"apps"}}`, ""},
+		{"unknown selector with matching namespace", "kubernetes.io/hostname", `,"namespaces":["apps"],"namespaceSelector":{"matchLabels":{"team":"apps"}}`, "needs another eligible node."},
+		{"unknown selector with matching namespace among others", "kubernetes.io/hostname", `,"namespaces":["other","apps"],"namespaceSelector":{"matchExpressions":[{"key":"team","operator":"Exists"}]}`, "needs another eligible node."},
+		{"unknown selector with other namespace and an expression", "kubernetes.io/hostname", `,"namespaces":["other"],"namespaceSelector":{"matchExpressions":[{"key":"team","operator":"Exists"}]}`, ""},
+		{"empty matchLabels", "kubernetes.io/hostname", `,"namespaceSelector":{"matchLabels":{}}`, "needs another eligible node."},
+		{"empty matchExpressions", "kubernetes.io/hostname", `,"namespaceSelector":{"matchExpressions":[]}`, "needs another eligible node."},
+		{"both empty", "kubernetes.io/hostname", `,"namespaceSelector":{"matchLabels":{},"matchExpressions":[]}`, "needs another eligible node."},
+		{"other namespace plus empty matchLabels", "kubernetes.io/hostname", `,"namespaces":["other"],"namespaceSelector":{"matchLabels":{}}`, "needs another eligible node."},
+		{"other namespace plus empty matchExpressions", "kubernetes.io/hostname", `,"namespaces":["other"],"namespaceSelector":{"matchExpressions":[]}`, "needs another eligible node."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pod := fmt.Sprintf(`"containers":[{"name":"api","readinessProbe":{}}],"affinity":{"podAntiAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":[{"labelSelector":{"matchLabels":{"app":"api"}},"topologyKey":%q%s}]}}`, tc.key, tc.namespaceFields)
