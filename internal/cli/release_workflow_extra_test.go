@@ -48,29 +48,25 @@ func loadReleaseJobs(t *testing.T) map[string]releaseJob {
 	return workflow.Jobs
 }
 
-func TestReleasePublishStepNamesTheRepository(t *testing.T) {
-	found := false
+func publishStep(t *testing.T, script string) releaseStepBody {
+	t.Helper()
 	for _, step := range loadReleaseJobs(t)["publish"].Steps {
-		if !strings.Contains(step.Run, "gh release create") {
-			continue
+		if strings.Contains(step.Run, script) {
+			return step
 		}
-		found = true
-		repo, _ := step.Env["GH_REPO"].(string)
-		require.True(t, repo == "${{ github.repository }}" || strings.Contains(step.Run, "--repo"),
-			"the publish step has no checkout, so it must set GH_REPO or --repo")
 	}
-	require.True(t, found, "no publish step runs gh release create")
+	t.Fatalf("no publish step runs %s", script)
+	return releaseStepBody{}
 }
 
-func TestReleasePublishMarksPreReleaseTags(t *testing.T) {
-	for _, step := range loadReleaseJobs(t)["publish"].Steps {
-		if strings.Contains(step.Run, "gh release create") {
-			require.Regexp(t, `--prerelease`, step.Run)
-			require.Contains(t, step.Run, `"$TAG" == *-*`, "pre-release must depend on a dash in the tag")
-			return
-		}
-	}
-	t.Fatal("no publish step runs gh release create")
+func TestReleasePublishStepNamesTheRepository(t *testing.T) {
+	step := publishStep(t, "scripts/release-publish.sh")
+	repo, _ := step.Env["GH_REPO"].(string)
+	require.Equal(t, "${{ github.repository }}", repo, "the publish step must set GH_REPO for gh")
+}
+
+func TestReleasePublishRunsThePublishScript(t *testing.T) {
+	publishStep(t, "scripts/release-publish.sh")
 }
 
 func TestReleaseSetupGoDisablesCache(t *testing.T) {
@@ -90,31 +86,38 @@ func TestReleaseChecksTagIsOnMainBeforePublish(t *testing.T) {
 	jobs := loadReleaseJobs(t)
 	check, ok := jobs["check-main"]
 	require.True(t, ok, "a check-main job must exist")
-	require.Contains(t, jobs["publish"].needs(), "check-main", "publish must wait for the main check")
+	require.Empty(t, check.needs(), "check-main does not use the build artifact")
+	require.ElementsMatch(t, []string{"build", "check-main"}, jobs["publish"].needs(), "publish must wait for build and the main check")
 	require.Equal(t, "read", check.Permissions["contents"])
-	script := ""
-	fullHistory := false
+	found := false
 	for _, step := range check.Steps {
-		script += step.Run + "\n"
-		if depth, ok := step.With["fetch-depth"]; ok && depth == 0 {
-			fullHistory = true
+		if strings.Contains(step.Run, "scripts/check-tag-on-main.sh") {
+			found = true
 		}
 	}
-	require.True(t, fullHistory || strings.Contains(script, "git fetch --no-tags origin main"),
-		"the checkout is shallow, so main must be fetched")
-	require.Contains(t, script, `git merge-base --is-ancestor "$GITHUB_SHA" origin/main`)
+	require.True(t, found, "check-main must run scripts/check-tag-on-main.sh")
 }
 
-func TestReleasePublishVerifiesChecksums(t *testing.T) {
+func TestReleasePublishVerifiesChecksumsBeforeCreatingTheRelease(t *testing.T) {
 	verify, create := -1, -1
 	for i, step := range loadReleaseJobs(t)["publish"].Steps {
-		if strings.Contains(step.Run, "sha256sum -c checksums.txt") {
+		if strings.Contains(step.Run, "scripts/verify-checksums.sh") {
 			verify = i
 		}
-		if strings.Contains(step.Run, "gh release create") {
+		if strings.Contains(step.Run, "scripts/release-publish.sh") {
 			create = i
 		}
 	}
-	require.GreaterOrEqual(t, verify, 0, "publish must verify checksums.txt")
+	require.GreaterOrEqual(t, verify, 0, "publish must verify the checksums")
 	require.Greater(t, create, verify, "checksum verification must run before the release is created")
+}
+
+func TestReleasePublishChecksOutTheScripts(t *testing.T) {
+	for _, step := range loadReleaseJobs(t)["publish"].Steps {
+		if strings.HasPrefix(step.Uses, "actions/checkout@") {
+			require.Equal(t, "src", step.With["path"])
+			return
+		}
+	}
+	t.Fatal("publish runs scripts from the repository, so it must check it out")
 }

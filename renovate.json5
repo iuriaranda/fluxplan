@@ -15,6 +15,13 @@
       "description": "flate update PRs must pass the flate-escape check.",
       "matchDepNames": ["github.com/home-operations/flate"],
       "labels": ["flate"]
+    },
+    {
+      "description": "Go toolchain pin in go.mod: bump patch releases with a chore commit.",
+      "matchManagers": ["gomod"],
+      "matchDepTypes": ["toolchain"],
+      "semanticCommitType": "chore",
+      "semanticCommitScope": "deps"
     }
   ]
 }
