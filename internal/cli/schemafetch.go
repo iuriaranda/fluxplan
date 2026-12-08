@@ -209,13 +209,22 @@ func port(u *url.URL) string {
 // specialUsePrefixes are non-public ranges that net.IP does not classify:
 // shared address space (RFC 6598, which includes Alibaba Cloud's metadata
 // address 100.100.100.200), benchmarking, IETF protocol assignments, "this
-// network", reserved space and broadcast, 6to4, NAT64, Teredo, benchmarking
-// and documentation prefixes for IPv6, discard-only and deprecated site-local.
+// network", IPv4 documentation (RFC 5737), the deprecated 6to4 relay anycast
+// (RFC 7526), reserved space and broadcast, 6to4, NAT64, Teredo, benchmarking
+// and documentation prefixes for IPv6, discard-only, deprecated site-local,
+// the deprecated IPv4-compatible IPv6 form and SIIT IPv4-translated addresses
+// (RFC 2765).
 var specialUsePrefixes = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"),
 	netip.MustParsePrefix("100.64.0.0/10"),
 	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"),
 	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("::/96"),
+	netip.MustParsePrefix("::ffff:0:0:0/96"),
 	netip.MustParsePrefix("240.0.0.0/4"),
 	netip.MustParsePrefix("64:ff9b::/96"),
 	netip.MustParsePrefix("64:ff9b:1::/48"),
@@ -330,9 +339,24 @@ func checkDialAddress(_, address string, _ syscall.RawConn) error {
 		return errSchemaRefused
 	}
 	if blockedIP(net.ParseIP(host)) {
-		return errSchemaRefused
+		return &blockedAddressError{address: host}
 	}
 	return nil
+}
+
+// blockedAddressError is a connection refused because the schema host resolved
+// to an address that is not public unicast.
+type blockedAddressError struct {
+	address string
+}
+
+func (e *blockedAddressError) Error() string {
+	return "schema host resolved to blocked address " + e.address +
+		"; networks that use fake-IP proxies (198.18.0.0/15) or shared address space (100.64.0.0/10) can hit this"
+}
+
+func (e *blockedAddressError) Unwrap() error {
+	return errSchemaRefused
 }
 
 // checkRemoteURL allows an https URL under one of the remote source prefixes.
@@ -536,6 +560,10 @@ func (f *schemaFetcher) loadTree(first schemaJob) (bool, error) {
 			if errors.Is(err, errSchemaLimit) {
 				return false, errSchemaLimit
 			}
+			var blocked *blockedAddressError
+			if errors.As(err, &blocked) {
+				return false, blocked
+			}
 			return false, errSchemaDownload
 		}
 		if !found {
@@ -628,6 +656,11 @@ func (f *schemaFetcher) load(doc schemaDoc) (any, bool, error) {
 		body, err = readLocalSchema(doc.url)
 	}
 	if errors.Is(err, errSchemaNotFound) {
+		// A missing document (a 404) still counts toward the run-wide limits,
+		// so a schema with many missing references stays bounded.
+		if err := f.countSchema(0); err != nil {
+			return nil, false, err
+		}
 		f.files[doc.url] = cachedSchema{}
 		return nil, false, nil
 	}

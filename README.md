@@ -85,19 +85,31 @@ A resource whose kind, API group or version is not a plain name is invalid,
 with the fixed message "resource kind/apiVersion is not a plain name". The
 same applies when a top-level key (also inside List items) matches `kind` or
 `apiVersion` case-insensitively but is spelled differently, such as `KIND` or
-a `Kind` written with U+212A, and when kubeconform's own reading of the kind
-or apiVersion differs from the exact keys. Remote schema locations must use
+a `Kind` written with U+212A or a `!!binary` key, and when kubeconform's own
+reading of the kind or apiVersion differs from the exact keys. fluxplan
+expands Lists the way kubeconform does at every depth, including a List nested
+in another List and an `Items` key spelled differently. A rejected resource is
+listed with its kind, namespace and name when those are plain names. A document
+that kubeconform cannot convert, such as one with a `.inf` value, is invalid
+with the message "resource could not be parsed". Remote schema locations must use
 `https`, and a placeholder in a remote location must start a path segment. Schema downloads, including every redirect
 and every `$ref` inside a schema, must stay under the configured catalog
 prefixes or inside a local schema directory. Downloads refuse `http://` and
 `file://` references, and refuse connections to loopback, link-local, private,
 unspecified and multicast addresses, and other special-use ranges such as
 `100.64.0.0/10`, `198.18.0.0/15`, `192.0.0.0/24`, `0.0.0.0/8`, `240.0.0.0/4`,
-`2002::/16` and the NAT64 prefixes. Schema downloads do not use a proxy, and
+`2002::/16`, the NAT64 prefixes, the IPv4 documentation ranges
+(`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`), `192.88.99.0/24`,
+SIIT IPv4-translated addresses (`::ffff:0:0:0/96`) and deprecated
+IPv4-compatible IPv6 addresses (`::/96`). Schema downloads do not use a proxy, and
 each request has a 30-second timeout. One schema document is limited to
 32 MiB, and one run loads at most 10000 schema documents and 512 MiB in
 total. If a schema cannot be downloaded, the report says "schemas could not
-be downloaded", validation stops, and the run fails. If a limit is exceeded,
+be downloaded", validation stops, and the run fails. If the schema host
+resolves to a blocked address, the report names that address instead. Networks
+that use a fake-IP proxy (`198.18.0.0/15`) or shared address space
+(`100.64.0.0/10`) can hit this; pass `--schema-location` with a local mirror
+to validate without network access. If a limit is exceeded,
 the report says "schema download limit exceeded" instead. The schema URLs reveal resource kinds, API groups and versions to the
 schema host.
 

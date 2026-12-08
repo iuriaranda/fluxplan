@@ -225,9 +225,13 @@ func TestValidationRejectsNonPlainKindAndGroup(t *testing.T) {
 	require.Equal(t, 1, code, stderr)
 	require.Contains(t, comment, "4 resources checked, 3 invalid, 0 skipped (no schema)")
 	for _, output := range []string{comment, stderr, full, changes} {
-		require.NotContains(t, output, "canary")
 		require.NotContains(t, output, "../")
+		require.NotContains(t, output, "datreeio")
+		require.NotContains(t, output, "dup-canary")
 	}
+	// The rejected resources are named by their plain metadata name, so they can be found.
+	require.Contains(t, full, "- `` `traversal-canary`: (empty path): resource kind/apiVersion is not a plain name")
+	require.Contains(t, full, "- ConfigMap `group-canary`: (empty path): resource kind/apiVersion is not a plain name")
 	require.Equal(t, 3, strings.Count(full, "resource kind/apiVersion is not a plain name"))
 }
 
@@ -240,12 +244,12 @@ func TestValidationSchemaDownloadFailureFailsRun(t *testing.T) {
 		[]string{"--schema-location", server.URL + "/pinned/{{.ResourceKind}}.json"}, nil)
 	require.Equal(t, 1, code, stderr)
 	require.Contains(t, comment, "### Validation\n\nValidation could not run.")
-	require.Contains(t, full, "schemas could not be downloaded")
-	require.Contains(t, changes, `"reason":"schemas could not be downloaded"`)
+	// The test server is on loopback, so the connect-time address check refuses it.
+	require.Contains(t, full, "schema host resolved to blocked address 127.0.0.1")
+	require.Contains(t, changes, `"reason":"schema host resolved to blocked address 127.0.0.1;`)
 	require.Contains(t, changes, `"status":"failed"`)
 	for _, output := range []string{comment, stderr, full, changes} {
 		require.NotContains(t, output, "schema-download-canary")
-		require.NotContains(t, output, "127.0.0.1")
 	}
 }
 

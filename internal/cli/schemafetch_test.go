@@ -169,7 +169,8 @@ func TestSchemaDialRefusesLoopbackAndPrivateAddresses(t *testing.T) {
 	transport := catalog.server.Client().Transport.(*http.Transport).Clone()
 	transport.DialContext = (&net.Dialer{Control: checkDialAddress}).DialContext
 	f.client.Transport = transport
-	require.ErrorIs(t, f.prepareSchemas("ConfigMap", "v1", "1.35.0"), errSchemaDownload)
+	err = f.prepareSchemas("ConfigMap", "v1", "1.35.0")
+	requireBlockedAddress(t, err)
 	require.Zero(t, catalog.requests.Load())
 }
 
@@ -395,7 +396,8 @@ func TestProductionSchemaClientRefusesLoopbackAtConnectTime(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(f.close)
 	trustServer(t, f, catalog.server)
-	require.ErrorIs(t, f.prepareSchemas("ConfigMap", "v1", "1.35.0"), errSchemaDownload)
+	err = f.prepareSchemas("ConfigMap", "v1", "1.35.0")
+	requireBlockedAddress(t, err)
 	require.Zero(t, catalog.requests.Load(), "loopback server requests")
 }
 
@@ -418,7 +420,8 @@ func TestProductionSchemaClientIgnoresProxyEnvironment(t *testing.T) {
 	t.Cleanup(f.close)
 	transport := trustServer(t, f, catalog.server)
 	require.Nil(t, transport.Proxy)
-	require.ErrorIs(t, f.prepareSchemas("ConfigMap", "v1", "1.35.0"), errSchemaDownload)
+	err = f.prepareSchemas("ConfigMap", "v1", "1.35.0")
+	requireBlockedAddress(t, err)
 	require.Zero(t, proxyHits.Load(), "proxy requests")
 	require.Zero(t, catalog.requests.Load(), "loopback server requests")
 }

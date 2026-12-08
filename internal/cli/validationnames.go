@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"regexp"
 	"strings"
 
 	"github.com/yannh/kubeconform/pkg/resource"
@@ -25,11 +26,12 @@ func mappingKeyName(key *yaml.Node) (string, bool) {
 		return "", false
 	}
 	if key.ShortTag() == "!!binary" {
-		var decoded []byte
+		// Node.Decode only base64-decodes a !!binary scalar into a string.
+		var decoded string
 		if err := key.Decode(&decoded); err != nil {
 			return "", false
 		}
-		return string(decoded), true
+		return decoded, true
 	}
 	return key.Value, true
 }
@@ -88,4 +90,56 @@ func scanIdentityKeys(node *yaml.Node, depth int) bool {
 func kubeconformIdentity(raw []byte) (kind, apiVersion string, err error) {
 	signature, err := (&resource.Resource{Bytes: raw}).Signature()
 	return signature.Kind, signature.Version, err
+}
+
+// plainObjectName matches a Kubernetes object name or namespace that is safe
+// to repeat in the report: a DNS subdomain.
+var plainObjectName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
+
+// exactMappingValue returns the value of the one key spelled exactly key in a
+// mapping. found is false when the key is missing or appears more than once
+// with different values.
+func exactMappingValue(node *yaml.Node, key string) (*yaml.Node, bool) {
+	if node == nil || node.Kind != yaml.MappingNode {
+		return nil, false
+	}
+	var found *yaml.Node
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		k := node.Content[i]
+		if k.Kind != yaml.ScalarNode || k.ShortTag() == "!!binary" || k.Value != key {
+			continue
+		}
+		value := node.Content[i+1]
+		if found != nil && (found.Kind != value.Kind || found.Value != value.Value || found.Tag != value.Tag) {
+			return nil, false
+		}
+		found = value
+	}
+	return found, found != nil
+}
+
+func exactScalar(node *yaml.Node, key string) string {
+	value, ok := exactMappingValue(node, key)
+	if !ok || value.Kind != yaml.ScalarNode || value.ShortTag() == "!!binary" {
+		return ""
+	}
+	return value.Value
+}
+
+// safeResourceIdentity returns the kind, namespace and name of a rendered
+// document, leaving out any part that is not a plain name.
+func safeResourceIdentity(doc *yaml.Node) validationError {
+	var identity validationError
+	if kind := exactScalar(doc, "kind"); plainKind.MatchString(kind) {
+		identity.Kind = kind
+	}
+	if metadata, ok := exactMappingValue(doc, "metadata"); ok {
+		if name := exactScalar(metadata, "name"); len(name) <= 253 && plainObjectName.MatchString(name) {
+			identity.Name = name
+		}
+		if namespace := exactScalar(metadata, "namespace"); len(namespace) <= 63 && plainObjectName.MatchString(namespace) {
+			identity.Namespace = namespace
+		}
+	}
+	return identity
 }
