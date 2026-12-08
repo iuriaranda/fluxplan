@@ -34,7 +34,7 @@ func TestCommentContainsAnnotationAndChartValueMarkup(t *testing.T) {
 	require.Equal(t, 1, strings.Count(comment, "\n</details>\n"))
 	require.Equal(t, 1, strings.Count(comment, "\n#### "))
 	require.Equal(t, 1, strings.Count(comment, "\n### Details\n"))
-	yaml := "```diff\n+ message: \"first\\n</details><script>alert(1)</script>\"\n+ mode: new\n```"
+	yaml := "```diff\n+ message: \"\\u001b[31mfirst\\u001b[0m\\n</details><script>alert(1)</script>\"\n+ mode: new\n```"
 	require.Contains(t, comment, yaml)
 	require.Contains(t, strings.ReplaceAll(comment, yaml, ""), "+ `\"</details><script>alert(1)</script>\"`\n")
 	require.NotContains(t, strings.NewReplacer(yaml, "", "`\"</details><script>alert(1)</script>\"`", "").Replace(comment), "<script>")
@@ -83,4 +83,40 @@ func TestCommentKeepsBlockMarkersInDetailsAsText(t *testing.T) {
 		"new":{"spec":{"values":{"1. label":"- nested list"}}}}]}`}, nil, nil)
 	require.Zero(t, code, stderr)
 	require.Contains(t, readFile(t, filepath.Join(dir, "comment.md")), "\n`1. label`:\n- `---`\n+ `- nested list`\n")
+}
+
+func TestCommentBreaksGitHubIssueAutolinks(t *testing.T) {
+	code, dir, _, stderr := runOffline(t, flateResult{stdout: `{"changes":[{"status":"added","kind":"HelmRelease","name":"gh-1",
+		"parent":{"kind":"HelmRelease","name":"GH-2"}}]}`}, nil, nil)
+	require.Zero(t, code, stderr)
+	comment := readFile(t, filepath.Join(dir, "comment.md"))
+	require.Contains(t, comment, "<summary>🟢 created HelmRelease gh&#8203;-1</summary>\n")
+	require.Contains(t, comment, "\n#### `HelmRelease GH-2`\n")
+	require.NotContains(t, strings.ReplaceAll(comment, "`gh-1`", ""), "gh-1")
+}
+
+func TestCommentBreaksEmojiShortcodesInSummary(t *testing.T) {
+	code, dir, _, stderr := runOffline(t, flateResult{stdout: `{"changes":[{"status":"added","kind":"Kind :smile: :+1:","name":"app"}]}`}, nil, nil)
+	require.Zero(t, code, stderr)
+	comment := readFile(t, filepath.Join(dir, "comment.md"))
+	require.Contains(t, comment, "<summary>🟢 created Kind :&#8203;smile: :&#8203;+1: app</summary>\n")
+}
+
+func TestCommentShowsInvisibleCharacterDifferences(t *testing.T) {
+	code, dir, _, stderr := runOffline(t, flateResult{stdout: `{"changes":[{"kind":"HelmRelease","name":"app",
+		"old":{"spec":{"values":{"mark":"ab"}}},
+		"new":{"spec":{"values":{"mark":"a\u200bb\u202e"}}}}]}`}, nil, nil)
+	require.Zero(t, code, stderr)
+	comment := readFile(t, filepath.Join(dir, "comment.md"))
+	require.Contains(t, comment, "mark:\n- ab\n+ `\"a\\u200bb\\u202e\"`\n")
+	require.NotContains(t, comment, "\u200b")
+	require.NotContains(t, comment, "\u202e")
+}
+
+func TestCommentKeepsBareOrderedMarkerValueAsText(t *testing.T) {
+	code, dir, _, stderr := runOffline(t, flateResult{stdout: `{"changes":[{"kind":"HelmRelease","name":"app",
+		"old":{"spec":{"values":{"mark":"old"}}},
+		"new":{"spec":{"values":{"mark":"1."}}}}]}`}, nil, nil)
+	require.Zero(t, code, stderr)
+	require.Contains(t, readFile(t, filepath.Join(dir, "comment.md")), "mark:\n- old\n+ `1.`\n")
 }

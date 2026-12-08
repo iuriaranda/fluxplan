@@ -81,12 +81,20 @@ func resourceDiff(row change) string {
 	return strings.Join(parts, "\n")
 }
 
-var summaryTrigger = regexp.MustCompile(`[@#]|://|(?i:www)\.`)
+// GitHub turns these into mentions, references, links, issue autolinks and emoji.
+var summaryTrigger = regexp.MustCompile(`[@#]|://|(?i:www)\.|:[A-Za-z0-9_+-]+:|(?i:\bgh-)[0-9]`)
 
 func summaryText(text string) string {
 	text = summaryTrigger.ReplaceAllStringFunc(sanitize(text, false), func(trigger string) string {
-		prefix := strings.TrimRight(trigger, "/.")
-		return prefix + "\u200b" + trigger[len(prefix):]
+		switch trigger[0] {
+		case ':':
+			return ":\u200b" + trigger[1:]
+		case 'w', 'W':
+			return trigger[:3] + "\u200b" + trigger[3:]
+		case 'g', 'G':
+			return trigger[:2] + "\u200b" + trigger[2:]
+		}
+		return trigger + "\u200b"
 	})
 	return strings.ReplaceAll(html.EscapeString(text), "\u200b", "&#8203;")
 }
@@ -119,6 +127,8 @@ func cell(text string) string {
 	return strings.ReplaceAll(text, "|", "\\|")
 }
 
+var issueAutolink = regexp.MustCompile(`(?i)\bgh-[0-9]`)
+
 var shortcode = regexp.MustCompile(`:[A-Za-z0-9_+-]+:`)
 
 func plain(text string) string {
@@ -130,7 +140,7 @@ func plain(text string) string {
 }
 
 // Details can put untrusted text at the start of a block or list item.
-var blockMarker = regexp.MustCompile(`^(?:- |[0-9]{1,9}\. |[- ]+$)`)
+var blockMarker = regexp.MustCompile(`^(?:- |[0-9]{1,9}\. |[0-9]{1,9}\.$|[- ]+$)`)
 
 func detailText(text string) string {
 	rendered := plain(text)
@@ -142,7 +152,8 @@ func detailText(text string) string {
 
 func safeText(text string) bool {
 	if text == "" || strings.HasPrefix(text, " ") || strings.HasSuffix(text, " ") ||
-		strings.Contains(text, "://") || strings.Contains(strings.ToLower(text), "www.") || shortcode.MatchString(text) {
+		strings.Contains(text, "://") || strings.Contains(strings.ToLower(text), "www.") || shortcode.MatchString(text) ||
+		issueAutolink.MatchString(text) {
 		return false
 	}
 	for _, r := range text {

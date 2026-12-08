@@ -59,7 +59,11 @@ func scalar(value any) string {
 	case []any:
 		return "[]"
 	case string:
+		original := item
 		item = sanitize(item, true)
+		if item != original {
+			return quotedWithEscapes(original)
+		}
 		if item == "" || strings.TrimSpace(item) != item || strings.ContainsAny(item, ":#{}[]&*!|>%@`'\"\n\r\t") {
 			var buf bytes.Buffer
 			enc := json.NewEncoder(&buf)
@@ -87,4 +91,22 @@ func valueBlock(value any, prefix string) string {
 		return fence(rendered, "yaml")
 	}
 	return fence(prefix+strings.ReplaceAll(rendered, "\n", "\n"+prefix), "diff")
+}
+
+// quotedWithEscapes shows a value that sanitising would change, with every
+// invisible rune written as \uXXXX so two look-alike values stay distinguishable.
+func quotedWithEscapes(value string) string {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(value)
+	var out strings.Builder
+	for _, r := range strings.TrimSuffix(buf.String(), "\n") {
+		if sanitize(string(r), true) == "" {
+			fmt.Fprintf(&out, "\\u%04x", r)
+			continue
+		}
+		out.WriteRune(r)
+	}
+	return out.String()
 }
