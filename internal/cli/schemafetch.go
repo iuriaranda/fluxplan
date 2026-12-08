@@ -576,7 +576,7 @@ func (f *schemaFetcher) load(doc schemaDoc) (any, bool, error) {
 		return nil, false, nil
 	}
 	if source.remote {
-		if err := f.store(source, doc, body); err != nil {
+		if err := f.store(doc, body); err != nil {
 			return nil, false, err
 		}
 	}
@@ -616,7 +616,7 @@ func (f *schemaFetcher) download(rawURL string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusNotFound {
 		return nil, errSchemaNotFound
 	}
@@ -635,7 +635,7 @@ func (f *schemaFetcher) download(rawURL string) ([]byte, error) {
 
 // store writes a remote document where kubeconform's local copy of the
 // source template, and relative file references from sibling documents, find it.
-func (f *schemaFetcher) store(source *schemaSource, doc schemaDoc, body []byte) error {
+func (f *schemaFetcher) store(doc schemaDoc, body []byte) error {
 	local, err := f.mirrorPath(doc)
 	if err != nil {
 		return err

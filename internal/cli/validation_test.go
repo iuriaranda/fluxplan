@@ -232,7 +232,7 @@ func TestValidationRejectsNonPlainKindAndGroup(t *testing.T) {
 }
 
 func TestValidationSchemaDownloadFailureFailsRun(t *testing.T) {
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "schema-download-canary", http.StatusServiceUnavailable)
 	}))
 	t.Cleanup(server.Close)

@@ -114,7 +114,7 @@ func fetcherFor(t *testing.T, catalog *remoteCatalog, timeout time.Duration, all
 
 func TestRemoteSchemaRefToAnotherHostIsRefused(t *testing.T) {
 	var otherHits atomic.Int32
-	other := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	other := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		otherHits.Add(1)
 		_, _ = w.Write([]byte(`{"type":"object"}`))
 	}))
@@ -183,7 +183,7 @@ func TestSchemaFetchTimeout(t *testing.T) {
 func TestValidationStopsAfterFirstSchemaDownloadFailure(t *testing.T) {
 	for _, status := range []int{http.StatusServiceUnavailable, http.StatusForbidden} {
 		catalog := newRemoteCatalog(t, nil)
-		catalog.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		catalog.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			catalog.requests.Add(1)
 			http.Error(w, "schema-download-canary", status)
 		})
