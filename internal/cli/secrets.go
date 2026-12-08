@@ -102,12 +102,10 @@ func listSecrets(binary, path string, restrictEgress bool, env, supply []string)
 	return identities, nil
 }
 
-func renderSecretChanges(binary, path, base string, restrictEgress bool, env, supply []string) ([]change, error) {
-	basePath, cleanup, err := extractSecretBase(path, base, env)
-	if err != nil {
-		return nil, err
+func renderSecretChanges(binary, path, basePath string, baseErr error, restrictEgress bool, env, supply []string) ([]change, error) {
+	if baseErr != nil {
+		return nil, baseErr
 	}
-	defer cleanup()
 	head, err := listSecrets(binary, path, restrictEgress, env, supply)
 	if err != nil {
 		return nil, err

@@ -159,7 +159,7 @@ func TestOfflineSecretBuildRejectsInvalidBase(t *testing.T) {
 			_, comment, stderr := runSecretReport(t, repo, base, fake, nil)
 			require.Empty(t, stderr)
 			require.Contains(t, comment, "⚠️ Secrets could not be listed: could not read the base revision.")
-			require.NotContains(t, readFile(t, fake.argv), "\nbuild\n")
+			require.Equal(t, "test\n-p\n"+repo+"\n--no-progress\ndiff\n-p\n"+repo+"\n--base\n"+base+"\n-o\njson\n--no-progress\n", readFile(t, fake.argv))
 		})
 	}
 }

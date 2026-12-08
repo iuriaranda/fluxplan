@@ -77,8 +77,13 @@ copy.
 ## Placeholder inputs
 
 When flate reports a missing `postBuild.substituteFrom` Secret or ConfigMap,
-fluxplan looks for the referenced document in the render tree. It reads only
-the key names and supplies the value `placeholder` for each key. Keys must
+fluxplan looks for the referenced document in the head render tree and, with
+`--base`, also checks the base revision. Only documents with a top-level `sops`
+mapping are eligible. For each kind and name, fluxplan prefers a document
+whose namespace exactly matches the reference and falls back to a document
+without a namespace. Within either match, the first document in sorted file
+order wins. Fluxplan reads only the key names and supplies the value
+`placeholder` for each key, combining keys found on both sides. Keys must
 contain 1–253 characters from `[-._a-zA-Z0-9]`, and the key `.` and keys
 starting with `..` are invalid. An invalid key or an unresolved input fails
 the render check.

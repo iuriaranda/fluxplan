@@ -116,14 +116,12 @@ func Run(args, env []string, stdout, stderr io.Writer) int {
 }
 
 func checkRender(binary, path string, restrictEgress bool, env []string, stderr io.Writer, result *report, limits commentLimits) (string, string, error) {
-	var supply placeholderSupply
+	supply := placeholderSupply{checkoutPath: path}
 	defer supply.cleanup()
 	output, err := supply.test(binary, path, restrictEgress, env, result)
 	var supplyErr *placeholderError
 	if errors.As(err, &supplyErr) {
-		result.Status = "failed"
-		failure := "## ❌ Render check failed\n\n" + supplyErr.Error() + "\n"
-		return failure, failure, nil
+		return placeholderFailure(result, supplyErr)
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
@@ -135,6 +133,14 @@ func checkRender(binary, path string, restrictEgress bool, env []string, stderr 
 		return "", "", err
 	}
 	if result.Base != "" {
+		basePath, cleanup, baseErr := extractSecretBase(path, result.Base, env)
+		if baseErr == nil {
+			defer cleanup()
+			_, err := supply.test(binary, basePath, restrictEgress, env, result)
+			if errors.As(err, &supplyErr) {
+				return placeholderFailure(result, supplyErr)
+			}
+		}
 		raw, diagnostics, err := runDiff(binary, path, result.Base, restrictEgress, env, supply.files)
 		if errors.As(err, &exitErr) {
 			result.Status = "failed"
@@ -152,7 +158,7 @@ func checkRender(binary, path string, restrictEgress bool, env []string, stderr 
 			failure := fmt.Sprintf("## ❌ Render check failed\n\nThe diff output could not be read: %s.\n", diffReadReason(err))
 			return failure, failure, nil
 		}
-		rows, err := renderSecretChanges(binary, path, result.Base, restrictEgress, env, supply.files)
+		rows, err := renderSecretChanges(binary, path, basePath, baseErr, restrictEgress, env, supply.files)
 		if err != nil {
 			result.SecretWarning = "Secrets could not be listed: " + err.Error() + "."
 		} else {
@@ -162,6 +168,12 @@ func checkRender(binary, path string, restrictEgress bool, env []string, stderr 
 	}
 	posted, full := renderReport(*result, limits)
 	return posted, full, nil
+}
+
+func placeholderFailure(result *report, err *placeholderError) (string, string, error) {
+	result.Status = "failed"
+	failure := "## ❌ Render check failed\n\n" + err.Error() + "\n"
+	return failure, failure, nil
 }
 
 func envDefault(env map[string]string, key, fallback string) string {

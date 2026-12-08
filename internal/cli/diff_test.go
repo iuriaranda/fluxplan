@@ -74,19 +74,19 @@ func TestOfflineDiffArguments(t *testing.T) {
 			if test.diff == "" {
 				require.Contains(t, comment, "Skipped: no base revision was given (`--base` or FLUXPLAN_BASE).")
 			} else {
-				want += "diff\n-p\n" + path + "\n--base\n" + test.diff + "\n-o\njson\n--no-progress\n" + test.extra
 				require.Contains(t, comment, "Base "+test.renderedBase+" · offline")
 			}
 			argv := readFile(t, fake.argv)
 			if test.diff != "" {
 				build := "build\n--only-kinds=Secret\n-p\n"
 				flags := "\n-o\njson\n--no-progress\n" + test.extra
-				head := build + path + flags
-				rest, found := strings.CutPrefix(argv, want+head+build)
+				rest, found := strings.CutPrefix(argv, want+"test\n-p\n")
 				require.True(t, found, argv)
 				basePath, _, _ := strings.Cut(rest, "\n")
 				require.NotEqual(t, path, basePath)
-				want += head + build + basePath + flags
+				want += "test\n-p\n" + basePath + "\n--no-progress\n" + test.extra
+				want += "diff\n-p\n" + path + "\n--base\n" + test.diff + "\n-o\njson\n--no-progress\n" + test.extra
+				want += build + path + flags + build + basePath + flags
 			}
 			require.Equal(t, want, argv)
 		})
