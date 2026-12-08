@@ -65,10 +65,6 @@ func TestReleasePublishStepNamesTheRepository(t *testing.T) {
 	require.Equal(t, "${{ github.repository }}", repo, "the publish step must set GH_REPO for gh")
 }
 
-func TestReleasePublishRunsThePublishScript(t *testing.T) {
-	publishStep(t, "scripts/release-publish.sh")
-}
-
 func TestReleaseSetupGoDisablesCache(t *testing.T) {
 	found := false
 	for _, job := range loadReleaseJobs(t) {

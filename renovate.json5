@@ -30,6 +30,7 @@
       "description": "Go toolchain pin in go.mod: bump patch releases with a chore commit.",
       "matchManagers": ["gomod"],
       "matchDepTypes": ["toolchain"],
+      "matchUpdateTypes": ["patch"],
       "semanticCommitType": "chore",
       "semanticCommitScope": "deps"
     }

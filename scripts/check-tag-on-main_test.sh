@@ -14,6 +14,9 @@ git init -q --bare "$tmp/origin.git"
 git init -q -b main "$tmp/src"
 cd "$tmp/src"
 g commit -q --allow-empty -m one
+older_main=$(git rev-parse HEAD)
+g tag v0.9.0 "$older_main"
+g tag -a -m annotated v0.9.1 "$older_main"
 g commit -q --allow-empty -m two
 main_tip=$(git rev-parse HEAD)
 g tag v1.0.0
@@ -50,3 +53,6 @@ expect 1 v2.0.0-side
 expect 1 v2.0.1-side
 pass "a lightweight and an annotated tag off main fail in a shallow clone"
 
+expect 0 v0.9.0
+expect 0 v0.9.1
+pass "a lightweight and an annotated tag on an older main commit pass in a shallow clone"
