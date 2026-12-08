@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"bytes"
 	"errors"
 	"flag"
 	"fmt"
@@ -33,8 +34,11 @@ func Run(args, env []string, stdout, stderr io.Writer) int {
 	}
 
 	validation := validationOptions{}
+	diagnostics := &redactingWriter{Writer: stderr, redact: defaultRedactor}
+	stderr = diagnostics
+	var flagOutput bytes.Buffer
 	flags := flag.NewFlagSet("fluxplan", flag.ContinueOnError)
-	flags.SetOutput(stderr)
+	flags.SetOutput(&flagOutput)
 	base := flags.String("base", settings["FLUXPLAN_BASE"], "Git revision for the offline diff")
 	path := flags.String("path", envDefault(settings, "FLUXPLAN_PATH", "."), "GitOps directory to render")
 	outputDir := flags.String("output-dir", envDefault(settings, "FLUXPLAN_OUTPUT_DIR", "."), "directory for report files")
@@ -51,11 +55,31 @@ func Run(args, env []string, stdout, stderr io.Writer) int {
 		validation.locations = append(validation.locations, location)
 		return nil
 	})
-	if err := flags.Parse(args); err != nil {
+	var patterns []string
+	flags.Func("redact-key", "extra credential key suffix pattern (repeatable)", func(pattern string) error {
+		patterns = append(patterns, pattern)
+		return nil
+	})
+	parseErr := flags.Parse(args)
+	if value, ok := settings["FLUXPLAN_REDACT_KEYS"]; ok && len(patterns) == 0 {
+		for line := range strings.SplitSeq(value, "\n") {
+			if pattern := strings.TrimSpace(line); pattern != "" {
+				patterns = append(patterns, pattern)
+			}
+		}
+	}
+	redact, invalid := configuredRedactor(patterns)
+	if invalid != 0 {
+		_, _ = fmt.Fprintf(stderr, "fluxplan: --redact-key: invalid pattern %d\n", invalid)
+		return 2
+	}
+	diagnostics.redact = redact
+	if parseErr != nil {
+		_, _ = flagOutput.WriteTo(stderr)
 		return 2
 	}
 	if flags.NArg() != 0 {
-		_, _ = fmt.Fprintf(stderr, "fluxplan: unexpected argument %q\n", flags.Arg(0))
+		_, _ = fmt.Fprintf(stderr, "fluxplan: unexpected argument %q\n", redact.text(flags.Arg(0)))
 		return 2
 	}
 
@@ -100,7 +124,7 @@ func Run(args, env []string, stdout, stderr io.Writer) int {
 	}
 
 	result := report{Status: "ok", Base: *base, Changes: []change{}, Suppressed: []withheld{}}
-	limits := commentLimits{bytes: *maxCommentBytes, reportURL: *reportURL}
+	limits := commentLimits{bytes: *maxCommentBytes, reportURL: redact.text(*reportURL), redact: redact}
 	if locations := settings["FLUXPLAN_SCHEMA_LOCATIONS"]; len(validation.locations) == 0 && locations != "" {
 		for location := range strings.SplitSeq(locations, "\n") {
 			if location = strings.TrimSpace(location); location != "" {
@@ -116,7 +140,9 @@ func Run(args, env []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "fluxplan: start flate: %v\n", err)
 		return 2
 	}
-	files, err := writeReports(*outputDir, comment, fullReport, result)
+	// Redact Markdown at the final output boundary. JSON is encoded only
+	// after redaction of its fields so quoted data and delimiters stay valid.
+	files, err := writeReports(*outputDir, redact.markdown(comment), redact.markdown(fullReport), redact.report(result))
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "fluxplan: write reports: %v\n", err)
 		return 2

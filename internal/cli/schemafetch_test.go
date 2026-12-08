@@ -199,3 +199,55 @@ func TestValidationStopsAfterFirstSchemaDownloadFailure(t *testing.T) {
 		require.Empty(t, r.Errors)
 	}
 }
+
+func TestRemoteCatalogMirrorIsReadByKubeconform(t *testing.T) {
+	catalog := newRemoteCatalog(t, map[string]map[string]any{
+		"/pinned/v1.35.0-standalone/configmap-v1.json": {
+			"allOf":    []any{map[string]any{"$ref": "_definitions.json#/definitions/cm"}},
+			"required": []any{"metadata"},
+		},
+		"/pinned/v1.35.0-standalone/_definitions.json": {
+			"definitions": map[string]any{"cm": map[string]any{
+				"properties": map[string]any{"data": map[string]any{
+					"type": "object", "additionalProperties": map[string]any{"type": "string"},
+				}},
+			}},
+		},
+	})
+	location := catalog.server.URL + "/pinned/{{.NormalizedKubernetesVersion}}-standalone/{{.ResourceKind}}{{.KindSuffix}}.json"
+	transport := catalog.server.Client().Transport
+	valid := "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: a}\ndata: {k: v}\n"
+	invalid := "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: b}\ndata: {k: [1]}\n"
+	r := validationOptions{version: "1.35.0", locations: []string{location}, transport: transport}.validate(strings.NewReader(valid + "---\n" + invalid))
+	require.Empty(t, r.Reason)
+	require.Equal(t, 2, r.Checked)
+	require.Equal(t, 1, r.Invalid, "%+v", r.Errors)
+	require.Equal(t, "b", r.Errors[0].Name)
+	require.Contains(t, r.Errors[0].Message, "allOf")
+}
+
+func TestSchemaIDRebasingToAnotherHostIsRefused(t *testing.T) {
+	mirror := t.TempDir()
+	writeSchema(t, filepath.Join(mirror, "v1.35.0-standalone", "configmap-v1.json"), map[string]any{
+		"$id":        "https://evil.example/schemas/configmap.json",
+		"properties": map[string]any{"data": map[string]any{"$ref": "other.json"}},
+	})
+	r := validationOptions{version: "1.35.0", locations: []string{mirror}}.validate(strings.NewReader(probeConfigMap))
+	require.Equal(t, "schemas could not be downloaded", r.Reason)
+}
+
+func TestSchemaLocationSetupErrorsUseFixedText(t *testing.T) {
+	for _, location := range []string{
+		filepath.Join(t.TempDir(), "missing"),
+		"{{.Unknown}}/schema.json",
+		"http://example.com/schemas",
+		"file:///etc",
+	} {
+		r := validationOptions{version: "1.35.0", locations: []string{location}}.validate(strings.NewReader(probeConfigMap))
+		require.NotEmpty(t, r.Reason, location)
+		require.NotContains(t, r.Reason, "missing")
+		require.NotContains(t, r.Reason, "Unknown")
+		require.NotContains(t, r.Reason, "example.com")
+		require.NotContains(t, r.Reason, "/etc")
+	}
+}

@@ -14,6 +14,8 @@ type edit struct {
 	Change string `json:"change"`
 	Old    any    `json:"old"`
 	New    any    `json:"new"`
+
+	valueNames [2]string // Sibling names on the old and new sides of a value edit.
 }
 
 func strip(value any) any {
@@ -67,7 +69,14 @@ func edits(before, after any, path string) []edit {
 		if prefix != "" {
 			prefix += "."
 		}
-		return mapEdits(oldMap, newMap, func(key string) string { return prefix + key })
+		result := mapEdits(oldMap, newMap, func(key string) string { return prefix + key })
+		for i := range result {
+			if result[i].Path == prefix+"value" {
+				result[i].valueNames[0], _ = oldMap["name"].(string)
+				result[i].valueNames[1], _ = newMap["name"].(string)
+			}
+		}
+		return result
 	}
 	if oldNamed, newNamed := namedItems(before), namedItems(after); oldNamed != nil && newNamed != nil {
 		return mapEdits(oldNamed, newNamed, func(name string) string { return path + "[name=" + name + "]" })
@@ -75,7 +84,7 @@ func edits(before, after any, path string) []edit {
 	if path == "" {
 		path = "(root)"
 	}
-	return []edit{{path, "changed", before, after}}
+	return []edit{{Path: path, Change: "changed", Old: before, New: after}}
 }
 
 func namedItems(value any) map[string]any {
@@ -104,9 +113,9 @@ func mapEdits(oldItems, newItems map[string]any, path func(string) string) []edi
 		after, newOK := newItems[key]
 		switch {
 		case !oldOK:
-			result = append(result, edit{path(key), "added", nil, after})
+			result = append(result, edit{Path: path(key), Change: "added", New: after})
 		case !newOK:
-			result = append(result, edit{path(key), "removed", before, nil})
+			result = append(result, edit{Path: path(key), Change: "removed", Old: before})
 		default:
 			result = append(result, edits(before, after, path(key))...)
 		}

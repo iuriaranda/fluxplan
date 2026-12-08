@@ -313,7 +313,8 @@ func (f *schemaFetcher) kubeconformLocations() ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		locations = append(locations, filepath.Join(dir, fmt.Sprintf("remote-%d", i))+source.suffix)
+		root := filepath.Join(dir, fmt.Sprintf("remote-%d", i))
+		locations = append(locations, root+"/"+strings.TrimPrefix(source.suffix, "/"))
 	}
 	return locations, nil
 }
@@ -480,7 +481,7 @@ func (f *schemaFetcher) loadTree(first schemaJob) (bool, error) {
 		}
 		source := f.sources[job.source]
 		for _, ref := range schemaRefs(doc, job.base) {
-			target, err := resolveRef(job.base, ref.ref)
+			target, err := resolveRef(ref.base, ref.ref)
 			if err != nil {
 				return false, errSchemaDownload
 			}

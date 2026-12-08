@@ -282,3 +282,19 @@ func TestValidationShowsEmptyPath(t *testing.T) {
 	require.NotContains(t, full, ": ``:")
 	require.NotContains(t, comment, ": ``:")
 }
+
+func TestSchemaLocationValuesAreNotEchoed(t *testing.T) {
+	const canary = "CANARYLOCATION"
+	for _, location := range []string{
+		filepath.Join(t.TempDir(), canary),
+		"https://user:" + canary + "@example.com/schemas",
+		"http://" + canary + ".example.com/schemas",
+	} {
+		code, comment, stderr, full, changes := runValidation(t, flateResult{stdout: configMap}, []string{"--schema-location", location}, nil)
+		require.Equal(t, 1, code, stderr)
+		require.Contains(t, comment, "Validation could not run.")
+		for name, output := range map[string]string{"comment": comment, "stderr": stderr, "full": full, "changes.json": changes} {
+			require.NotContains(t, output, canary, name)
+		}
+	}
+}

@@ -80,6 +80,19 @@ with a local mirror directory or a kubeconform schema path template. Custom
 locations replace both pinned catalogs. Repeating `--schema-location` sets
 the entire list and overrides `FLUXPLAN_SCHEMA_LOCATIONS`.
 
+fluxplan downloads remote schemas itself and gives kubeconform a local copy.
+A resource whose kind, API group or version is not a plain name is invalid,
+with the fixed message "resource kind/apiVersion is not a plain name". Remote
+schema locations must use `https`. Schema downloads, including every redirect
+and every `$ref` inside a schema, must stay under the configured catalog
+prefixes or inside a local schema directory. Downloads refuse `http://` and
+`file://` references, and refuse connections to loopback, link-local, private,
+unspecified and multicast addresses. Schema downloads do not use a proxy, and
+each request has a 30-second timeout. If a schema cannot be downloaded, the
+report says "schemas could not be downloaded", validation stops, and the run
+fails. The schema URLs reveal resource kinds, API groups and versions to the
+schema host.
+
 ## Secrets
 
 The offline report lists created and deleted Secrets by identity and owning
@@ -132,6 +145,31 @@ the render check.
 fluxplan writes the supply file outside the render tree and Git checkout and
 removes it when the run ends. The reports list the placeholder references.
 Values behind placeholders and changes to those values are not shown.
+
+## Redaction
+
+fluxplan redacts SOPS `ENC[...]` values, age encrypted blocks and private
+keys, PEM private key blocks, and credential-like key/value pairs. It matches
+credential keys by case-insensitive suffixes such as `password`, `token`,
+and `api_key`, including the final part of namespaced keys such as
+`vault.example.com/api-key`. Redaction covers YAML block scalar bodies,
+including escaped multiline text, and string and number items in credential
+arrays. Booleans such as `automountServiceAccountToken: true` stay visible.
+For environment entries, a credential-like `name` hides its `value` and
+leaves `valueFrom` visible. URL passwords are redacted while usernames and
+hosts stay visible. Redaction applies to the comment, the full report,
+`changes.json`, stdout, and stderr, including renderer failure logs.
+
+Repeat `--redact-key PATTERN` to add RE2 key suffix patterns, or set
+`FLUXPLAN_REDACT_KEYS` to one pattern per line. Surrounding whitespace is
+trimmed, including carriage returns in CRLF lines, and blank lines are
+ignored. If you supply the flag, its patterns replace the environment list.
+Both options extend the built-in suffixes.
+
+Redaction is best effort for plaintext credentials outside Secret objects,
+including those in ConfigMaps, container arguments, and environment variables.
+A credential under a harmless-looking key can still appear. Keep workflow
+artifact retention short, for example 14 days.
 
 ## flate version
 
