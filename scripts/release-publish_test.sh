@@ -9,6 +9,8 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "ok: $*"; }
 
 mkdir -p "$tmp/bin" "$tmp/work/dist"
+echo archive > "$tmp/work/dist/fluxplan_v1.2.3_linux_amd64.tar.gz"
+echo sums > "$tmp/work/dist/checksums.txt"
 cat > "$tmp/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$@" > "$GH_STUB_ARGS"
@@ -21,6 +23,9 @@ run() { # tag
   (cd "$tmp/work" && PATH="$tmp/bin:$PATH" GH_STUB_ARGS="$tmp/args" GH_STUB_PWD="$tmp/pwd" TAG="$1" bash "$script")
 }
 
+has_assets() {
+  grep -qx -- './fluxplan_v1.2.3_linux_amd64.tar.gz' "$tmp/args" && grep -qx -- './checksums.txt' "$tmp/args"
+}
 has_flag() { grep -qx -- '--prerelease' "$tmp/args"; }
 in_dist() { [ "$(cat "$tmp/pwd")" = "$tmp/work/dist" ]; }
 
@@ -39,3 +44,7 @@ pass "a stable tag gets no --prerelease and runs in dist"
 run v1.2.3-0
 has_flag || fail "a numeric pre-release tag must be published as a pre-release"
 pass "a numeric pre-release tag passes --prerelease"
+
+run v1.2.3
+has_assets || { cat "$tmp/args"; fail "the archives and checksums.txt in dist must be passed to gh"; }
+pass "the files in dist are passed to gh"
