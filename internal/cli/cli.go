@@ -39,6 +39,9 @@ func Run(args, env []string, stdout, stderr io.Writer) int {
 	var flagOutput bytes.Buffer
 	flags := flag.NewFlagSet("fluxplan", flag.ContinueOnError)
 	flags.SetOutput(&flagOutput)
+	mode := flags.String("mode", "auto", "cluster access mode: auto, live or offline")
+	kubeconfig := flags.String("kubeconfig", "", "kubeconfig outside the rendered tree")
+	rbacHint := flags.String("rbac-hint", "", "advice to show if the cluster denies the live read")
 	base := flags.String("base", settings["FLUXPLAN_BASE"], "Git revision for the offline diff")
 	path := flags.String("path", envDefault(settings, "FLUXPLAN_PATH", "."), "GitOps directory to render")
 	outputDir := flags.String("output-dir", envDefault(settings, "FLUXPLAN_OUTPUT_DIR", "."), "directory for report files")
@@ -93,6 +96,13 @@ func Run(args, env []string, stdout, stderr io.Writer) int {
 	}
 	explicit := make(map[string]bool)
 	flags.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
+	if !explicit["mode"] {
+		*mode = envDefault(settings, "FLUXPLAN_MODE", "auto")
+	}
+	if *mode != "auto" && *mode != "live" && *mode != "offline" {
+		_, _ = fmt.Fprintln(stderr, "fluxplan: mode must be auto, live or offline")
+		return 2
+	}
 	for _, setting := range []struct {
 		flag, key string
 		value     *bool
@@ -123,8 +133,18 @@ func Run(args, env []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	result := report{Status: "ok", Base: *base, Changes: []change{}, Suppressed: []withheld{}}
-	limits := commentLimits{bytes: *maxCommentBytes, reportURL: redact.text(*reportURL), redact: redact}
+	configPath := kubeconfigPath(*kubeconfig, explicit["kubeconfig"], settings)
+	if configPath != "" {
+		configPath = resolvedPath(configPath)
+		if kubeconfigInside(configPath, *path) {
+			_, _ = fmt.Fprintln(stderr, "fluxplan: the kubeconfig must be outside the rendered path")
+			return 2
+		}
+	}
+
+	if !explicit["rbac-hint"] {
+		*rbacHint = settings["FLUXPLAN_RBAC_HINT"]
+	}
 	if locations := settings["FLUXPLAN_SCHEMA_LOCATIONS"]; len(validation.locations) == 0 && locations != "" {
 		for location := range strings.SplitSeq(locations, "\n") {
 			if location = strings.TrimSpace(location); location != "" {
@@ -134,15 +154,28 @@ func Run(args, env []string, stdout, stderr io.Writer) int {
 	}
 	rendered, finish := startRenderRun()
 	defer finish()
+	live := selectLive(*mode, configPath, clipBytes(singleLine(*rbacHint), 500))
+	result := report{Status: "ok", Live: live, Base: *base, Changes: []change{}, Suppressed: []withheld{}}
+	switch {
+	case live.required:
+		result.Status = "failed"
+	case live.Status == liveFailed:
+		result.Status = "partial"
+	}
+	warning := live.warning() + live.requiredFailure()
+	limits := commentLimits{bytes: max(0, *maxCommentBytes-len(warning)), reportURL: redact.text(*reportURL), redact: redact}
 	comment, fullReport, err := checkRender(*flate, *path, *restrictEgress, env, stderr, &result, limits, validation)
 	rendered()
+	writeLiveOutputs(settings["GITHUB_OUTPUT"], live, stderr)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "fluxplan: start flate: %v\n", err)
 		return 2
 	}
 	// Redact Markdown at the final output boundary. JSON is encoded only
 	// after redaction of its fields so quoted data and delimiters stay valid.
-	files, err := writeReports(*outputDir, redact.markdown(comment), redact.markdown(fullReport), redact.report(result))
+	public := redact.report(result)
+	comment, fullReport = liveReports(comment, fullReport, public, warning, limits)
+	files, err := writeReports(*outputDir, comment, fullReport, public)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "fluxplan: write reports: %v\n", err)
 		return 2
@@ -237,6 +270,7 @@ func checkRender(binary, path string, restrictEgress bool, env []string, stderr 
 		}
 	}
 	posted, full := renderReport(*result, limits)
+	result.liveSectionWritten = true
 	return posted, full, nil
 }
 
