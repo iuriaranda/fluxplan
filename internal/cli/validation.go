@@ -185,12 +185,10 @@ func (report *validationReport) validateNode(checker validator.Validator, fetche
 		return nil
 	}
 	kind, apiVersion, err := kubeconformIdentity(raw)
-	if err != nil && (err.Error() == "missing 'kind' key" || err.Error() == "missing 'apiVersion' key") {
-		report.reject(doc, notPlainName)
-		return nil
-	}
 	if err != nil {
 		// kubeconform cannot convert the document, for example a ".inf" value.
+		// Once both exact keys are plain names, kubeconform cannot report a
+		// missing kind or apiVersion, so this is the only error left.
 		report.reject(doc, couldNotParse)
 		return nil
 	}
