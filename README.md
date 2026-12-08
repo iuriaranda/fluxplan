@@ -43,10 +43,16 @@ exceed the budget. Long rendering logs are shortened in `comment.md` as well.
 the uploaded report artifact with `--report-url` to link to it from truncation
 notices.
 
-Markdown reports strip ANSI escapes and invisible control characters from
-pull-request text. Text that could become Markdown, a link, or a mention is
-shown as inline code. Collapsible headings use escaped HTML text. YAML and
-renderer logs use fences longer than any backtick run in their content.
+Markdown reports strip ANSI escapes and invisible control and format
+characters (bidi, zero-width, soft hyphen, tag characters, line and paragraph
+separators) from pull-request text. Text that could become Markdown, a link,
+or a mention is shown as inline code. Collapsible headings use escaped HTML
+text. YAML and renderer logs use fences longer than any backtick run in their
+content.
+
+`changes.json` is raw, unescaped data from the pull request. It keeps control
+characters such as the C1 character U+009B (the 8-bit CSI), so escape it
+before you show it anywhere.
 
 Exit code `0` means success. Exit code `1` means rendering failed or flate's
 diff output was unreadable. Exit code `2` means a usage, renderer startup,

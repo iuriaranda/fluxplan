@@ -113,10 +113,10 @@ func sanitize(text string, multiline bool) string {
 				return ' '
 			}
 			return -1
-		case '\u061c', '\u200b', '\u200c', '\u200d', '\u200e', '\u200f', '\u2060', '\ufeff':
-			return -1
 		}
-		if unicode.IsControl(r) || (r >= '\u202a' && r <= '\u202e') || (r >= '\u2066' && r <= '\u2069') {
+		// Cf covers bidi, zero-width, soft hyphen, invisible operators and tag
+		// characters. Zl and Zp are the Unicode line and paragraph separators.
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
 			return -1
 		}
 		return r

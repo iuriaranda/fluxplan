@@ -1,6 +1,7 @@
 package cli_test
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -119,4 +120,54 @@ func TestCommentKeepsBareOrderedMarkerValueAsText(t *testing.T) {
 		"new":{"spec":{"values":{"mark":"1."}}}}]}`}, nil, nil)
 	require.Zero(t, code, stderr)
 	require.Contains(t, readFile(t, filepath.Join(dir, "comment.md")), "mark:\n- old\n+ `1.`\n")
+}
+
+func TestCommentStripsFormatAndLineSeparatorCharacters(t *testing.T) {
+	code, dir, _, stderr := runOffline(t, flateResult{stdout: `{"changes":[{"status":"added","kind":"ConfigMap",
+		"name":"a\u00adb\u2028c\u2029d\u2061e\u206af\udb40\udc41g\udb40\udc7fh"}]}`}, nil, nil)
+	require.Zero(t, code, stderr)
+	comment := readFile(t, filepath.Join(dir, "comment.md"))
+	require.Contains(t, comment, "| 🟢 created | ConfigMap | `abcdefgh` | Kustomization | added |\n")
+	require.Contains(t, comment, "<summary>🟢 created ConfigMap abcdefgh</summary>")
+	for _, hidden := range []string{"\u00ad", "\u2028", "\u2029", "\u2061", "\u206a", "\U000e0041", "\U000e007f"} {
+		require.NotContains(t, comment, hidden)
+	}
+}
+
+func TestCommentShowsFormatCharactersInChangedValuesAsEscapes(t *testing.T) {
+	code, dir, _, stderr := runOffline(t, flateResult{stdout: `{"changes":[{"kind":"HelmRelease","name":"app",
+		"old":{"spec":{"values":{"mark":"ab"}}},
+		"new":{"spec":{"values":{"mark":"a\u00adb\u2028\u2061\udb40\udc41"}}}}]}`}, nil, nil)
+	require.Zero(t, code, stderr)
+	comment := readFile(t, filepath.Join(dir, "comment.md"))
+	require.Contains(t, comment, "mark:\n- ab\n+ `\"a\\u00adb\\u2028\\u2061\\udb40\\udc41\"`\n")
+	for _, hidden := range []string{"\u00ad", "\u2028", "\u2061", "\U000e0041"} {
+		require.NotContains(t, comment, hidden)
+	}
+}
+
+func TestCommentPadsInlineCodeThatTouchesBackticksOrSpaces(t *testing.T) {
+	for _, test := range []struct{ key, label string }{
+		{"`", "`` ` ``"},
+		{"`x", "`` `x ``"},
+		{"x`", "`` x` ``"},
+		{" x ", "`  x  `"},
+	} {
+		t.Run(test.key, func(t *testing.T) {
+			key, err := json.Marshal(test.key)
+			require.NoError(t, err)
+			code, dir, _, stderr := runOffline(t, flateResult{stdout: `{"changes":[{"kind":"HelmRelease","name":"app",
+				"old":{"spec":{"values":{` + string(key) + `:"old"}}},
+				"new":{"spec":{"values":{` + string(key) + `:"new"}}}}]}`}, nil, nil)
+			require.Zero(t, code, stderr)
+			require.Contains(t, readFile(t, filepath.Join(dir, "comment.md")), "\n"+test.label+":\n- old\n+ new\n")
+		})
+	}
+}
+
+func TestChangesJSONKeepsRawControlCharacters(t *testing.T) {
+	code, dir, _, stderr := runOffline(t, flateResult{stdout: `{"changes":[{"status":"added","kind":"ConfigMap","name":"a\u009bb"}]}`}, nil, nil)
+	require.Zero(t, code, stderr)
+	require.Contains(t, readFile(t, filepath.Join(dir, "changes.json")), "a\u009bb")
+	require.NotContains(t, readFile(t, filepath.Join(dir, "comment.md")), "\u009b")
 }

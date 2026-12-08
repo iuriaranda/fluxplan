@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -103,7 +104,12 @@ func quotedWithEscapes(value string) string {
 	var out strings.Builder
 	for _, r := range strings.TrimSuffix(buf.String(), "\n") {
 		if sanitize(string(r), true) == "" {
-			fmt.Fprintf(&out, "\\u%04x", r)
+			if r > 0xffff {
+				high, low := utf16.EncodeRune(r)
+				fmt.Fprintf(&out, "\\u%04x\\u%04x", high, low)
+			} else {
+				fmt.Fprintf(&out, "\\u%04x", r)
+			}
 			continue
 		}
 		out.WriteRune(r)
