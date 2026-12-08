@@ -83,10 +83,10 @@ func TestPlaceholderReport(t *testing.T) {
 	const note = "These inputs could not be read, so each key was rendered as \"placeholder\". Values behind a placeholder are not shown, and changes to them are not reported."
 	for _, markdown := range []string{outputs[0], outputs[2], outputs[3]} {
 		require.Contains(t, markdown, "Render check: passed\n\n### Placeholder inputs\n\n"+note+
-			"\n\n- Secret `flux-system/cluster-config` (1 keys)\n\n### Rendered diff")
+			"\n\n- Secret `flux-system/cluster-config` (1 keys)\n\n### Validation")
 		require.Equal(t, 1, strings.Count(markdown, note))
 	}
-	require.JSONEq(t, `{"status":"ok","base":"","changes":[],"suppressed":[],"placeholders":[
+	require.JSONEq(t, `{"status":"ok","base":"","validation":{"checked":0,"skipped":0,"invalid":0},"changes":[],"suppressed":[],"placeholders":[
 		{"kind":"Secret","namespace":"flux-system","name":"cluster-config","keys":1}
 	]}`, outputs[4])
 }
@@ -117,7 +117,7 @@ func TestPlaceholderSupplyOutsideCheckout(t *testing.T) {
 	require.NoDirExists(t, filepath.Dir(path))
 }
 
-func TestPlaceholderSupplyUsedByDiffAndSecretBuilds(t *testing.T) {
+func TestPlaceholderSupplyUsedByValidationDiffAndSecretBuilds(t *testing.T) {
 	repo := fixtureRepo(t)
 	writeClusterConfig(t, repo, "  CLUSTER_HOST: ignored\n")
 	fake := fakePlaceholderFlate(t, repo, blockedClusterConfig, flateResult{})
@@ -132,7 +132,7 @@ func TestPlaceholderSupplyUsedByDiffAndSecretBuilds(t *testing.T) {
 	diff := "diff\n-p\n" + repo + "\n--base\nmain\n-o\njson\n--no-progress\n"
 	build := "build\n--only-kinds=Secret\n-p\n"
 	flags := "\n-o\njson\n--no-progress\n"
-	rest, found := strings.CutPrefix(argv, test+test+supply+diff+supply+build+repo+flags+supply+build)
+	rest, found := strings.CutPrefix(argv, test+test+supply+strings.Replace(test, "test", "build", 1)+supply+diff+supply+build+repo+flags+supply+build)
 	require.True(t, found, argv)
 	base, _, _ := strings.Cut(rest, "\n")
 	require.NotEqual(t, repo, base)
@@ -240,7 +240,7 @@ func TestPlaceholderReferenceChain(t *testing.T) {
 		require.Equal(t, kind, doc.Kind)
 	}
 	require.ErrorIs(t, decoder.Decode(new(any)), io.EOF)
-	require.Equal(t, 2, strings.Count(readFile(t, fake.argv), "--supply\n"))
+	require.Equal(t, 3, strings.Count(readFile(t, fake.argv), "--supply\n"))
 }
 
 func TestPlaceholderStopsRetrying(t *testing.T) {

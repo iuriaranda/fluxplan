@@ -29,11 +29,11 @@ type resourceDetail struct {
 	header, body string
 }
 
-func (limits commentLimits) fitReport(summary string, details []resourceDetail) (posted, full string) {
+func (limits commentLimits) fitReport(summary, fullSummary string, details []resourceDetail) (posted, full string) {
 	link := limits.reportLink()
-	full, _ = assembleReport(summary, details, -1, link)
-	if len(full) <= limits.bytes {
-		return full, full
+	full, _ = assembleReport(fullSummary, details, -1, link)
+	if candidate, _ := assembleReport(summary, details, -1, link); len(candidate) <= limits.bytes {
+		return candidate, full
 	}
 	if len(details) == 0 {
 		return summary + fmt.Sprintf("\n_The summary exceeds the %d-byte comment budget. See %s._\n", limits.bytes, link), full
@@ -48,9 +48,9 @@ func (limits commentLimits) fitReport(summary string, details []resourceDetail) 
 				return candidate, full
 			}
 		}
-		if candidate, ok := fitDetails(summary, details, 0, target, limits.bytes, link, note); ok {
-			return candidate, full
-		}
+	}
+	if candidate, ok := fitDetails(summary, details, 0, limits.bytes-len(note), limits.bytes, link, note); ok {
+		return candidate, full
 	}
 
 	// Prefer the full notice, but never let it push a summary that fits over the budget.

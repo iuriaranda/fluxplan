@@ -4,7 +4,8 @@ Go tool that validates Flux GitOps PR changes and reports one live diff, capacit
 ## Status
 
 fluxplan runs `flate test` against a GitOps checkout and reports whether
-rendering passed. With a base revision, it also reports the offline rendered diff.
+rendering passed and validates the rendered manifests. With a base revision, it
+also reports the offline rendered diff.
 It runs flate as a separate executable with an allowlisted environment and
 enables egress restrictions by default in GitHub Actions.
 
@@ -26,6 +27,8 @@ Flags override environment variables, which override defaults.
 | `-o`, `--output` | `FLUXPLAN_OUTPUT` | `markdown` |
 | `--output-dir` | `FLUXPLAN_OUTPUT_DIR` | Current directory |
 | `--flate` | `FLUXPLAN_FLATE` | `flate` on PATH |
+| `--kubernetes-version` | `FLUXPLAN_KUBERNETES_VERSION` | `1.35.0` |
+| `--schema-location` (repeatable) | `FLUXPLAN_SCHEMA_LOCATIONS` (newline separated) | Pinned catalogs |
 | `--restrict-egress` | `FLUXPLAN_RESTRICT_EGRESS` | True when `GITHUB_ACTIONS=true` |
 
 The output directory contains `comment.md`, `report-full.md`, and
@@ -35,7 +38,8 @@ precedence when both options are set. When rendering fails, both Markdown
 reports start with the failure and its reason.
 
 The comment budget counts UTF-8 bytes. fluxplan shortens individual diffs,
-then omits diff bodies or the Details section as needed. The summary table,
+then omits diff bodies or the Details section as needed. Validation findings
+are limited in the comment and may be shortened further to fit. The summary table,
 warnings, and live checks are always included. If the summary alone exceeds
 the budget, `comment.md` contains the complete summary and a notice and can
 exceed the budget. Long rendering logs keep their first and last lines in `comment.md`, with a marker for the omitted lines.
@@ -54,9 +58,27 @@ content.
 characters such as the C1 character U+009B (the 8-bit CSI), so escape it
 before you show it anywhere.
 
-Exit code `0` means success. Exit code `1` means rendering failed or flate's
-diff output was unreadable. Exit code `2` means a usage, renderer startup,
-or output error.
+Exit code `0` means success. Exit code `1` means rendering or validation
+failed, or flate's diff output was unreadable. Exit code `2` means a usage,
+renderer startup, or output error.
+
+## Validation
+
+After `flate test` passes, fluxplan validates the head's rendered manifests
+with kubeconform, with or without `--base`. Secret documents are skipped.
+Missing schemas are counted by group and kind without failing the run. Invalid
+resources or validation setup failures exit with code `1`; the rendered diff
+is still included when available. An invalid Kubernetes version is a usage
+error (exit `2`). Supply the version as `MAJOR.MINOR.PATCH`.
+
+The default catalogs are `yannh/kubernetes-json-schema` and
+`datreeio/CRDs-catalog`, pinned to commits in `internal/cli/schemas.go` and
+tracked by Renovate. Validation downloads schemas from
+`raw.githubusercontent.com` by default. The `--restrict-egress` flag applies
+only to flate. To validate without network access, pass `--schema-location`
+with a local mirror directory or a kubeconform schema path template. Custom
+locations replace both pinned catalogs. Repeating `--schema-location` sets
+the entire list and overrides `FLUXPLAN_SCHEMA_LOCATIONS`.
 
 ## Secrets
 

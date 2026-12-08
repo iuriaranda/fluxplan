@@ -50,12 +50,21 @@ type flateResult struct {
 	code           int
 }
 
-func fakeFlateCommands(t *testing.T, render, diff flateResult) fakeFlate {
+func fakeFlateCommands(t *testing.T, render, diff flateResult, build ...flateResult) fakeFlate {
 	t.Helper()
-	return fakeFlateSecrets(t, "", render, diff, flateResult{stdout: "[]"}, flateResult{stdout: "[]"})
+	var full flateResult
+	if len(build) != 0 {
+		full = build[0]
+	}
+	return fakeFlateBuild(t, "", render, diff, flateResult{stdout: "[]"}, flateResult{stdout: "[]"}, full)
 }
 
 func fakeFlateSecrets(t *testing.T, repo string, render, diff, headSecrets, baseSecrets flateResult, supplied ...flateResult) fakeFlate {
+	t.Helper()
+	return fakeFlateBuild(t, repo, render, diff, headSecrets, baseSecrets, flateResult{}, supplied...)
+}
+
+func fakeFlateBuild(t *testing.T, repo string, render, diff, headSecrets, baseSecrets, build flateResult, supplied ...flateResult) fakeFlate {
 	t.Helper()
 	dir := t.TempDir()
 	fake := fakeFlate{
@@ -101,6 +110,9 @@ diff)
 %s
 ;;
 build)
+if [ "$2" = -p ]; then
+%s
+fi
 # The Secret call must discard stderr: its output may hold Secret values.
 [ ! -e /proc/self/fd/2 ] || [ "$(readlink /proc/self/fd/2)" = /dev/null ] || exit 98
 if [ "$4" = %s ]; then
@@ -110,7 +122,7 @@ else
 fi
 ;;
 esac
-`, shellQuote(fake.argv), shellQuote(fake.env), shellQuote(fake.supplies), cases.String(), render.shell(), diff.shell(), shellQuote(repo), headSecrets.shell(), baseSecrets.shell())
+`, shellQuote(fake.argv), shellQuote(fake.env), shellQuote(fake.supplies), cases.String(), render.shell(), diff.shell(), build.shell(), shellQuote(repo), headSecrets.shell(), baseSecrets.shell())
 	require.NoError(t, os.WriteFile(fake.path, []byte(script), 0o755))
 	return fake
 }

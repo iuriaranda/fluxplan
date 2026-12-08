@@ -14,6 +14,7 @@ func renderReport(r report, limits commentLimits) (posted, full string) {
 	var out strings.Builder
 	out.WriteString("## fluxplan report\n\nRender check: passed\n\n")
 	writePlaceholderReport(&out, r.Placeholders)
+	validationAt := out.Len()
 	out.WriteString("### Rendered diff\n\n")
 	if r.Base == "" {
 		out.WriteString("Skipped: no base revision was given (`--base` or FLUXPLAN_BASE).\n")
@@ -76,7 +77,10 @@ func renderReport(r report, limits commentLimits) (posted, full string) {
 			details = append(details, resourceDetail{header.String(), resourceDiff(row)})
 		}
 	}
-	return limits.fitReport(out.String(), details)
+	summary := out.String()
+	validation, commentFindings, fullFindings := renderValidation(r.Validation, limits.bytes-len(summary))
+	prefix, suffix := summary[:validationAt]+validation, summary[validationAt:]
+	return limits.fitReport(prefix+commentFindings+suffix, prefix+fullFindings+suffix, details)
 }
 
 func actionLabel(a action) string {

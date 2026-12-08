@@ -22,7 +22,7 @@ func TestRenderPasses(t *testing.T) {
 	comment := readFile(t, filepath.Join(outputDir, "comment.md"))
 	require.Contains(t, comment, "Render check: passed")
 	require.Equal(t, comment, readFile(t, filepath.Join(outputDir, "report-full.md")))
-	require.Equal(t, "{\"status\":\"ok\",\"base\":\"\",\"changes\":[],\"suppressed\":[]}\n", readFile(t, filepath.Join(outputDir, "changes.json")))
+	require.Equal(t, "{\"status\":\"ok\",\"base\":\"\",\"changes\":[],\"suppressed\":[],\"validation\":{\"checked\":0,\"skipped\":0,\"invalid\":0}}\n", readFile(t, filepath.Join(outputDir, "changes.json")))
 }
 
 func TestRenderFails(t *testing.T) {
@@ -74,7 +74,7 @@ func TestFlateArguments(t *testing.T) {
 			if test.want {
 				expected += "--restrict-egress\n"
 			}
-			require.Equal(t, expected, readFile(t, fake.argv))
+			require.Equal(t, expected+strings.Replace(expected, "test", "build", 1), readFile(t, fake.argv))
 		})
 	}
 }
@@ -157,7 +157,7 @@ func TestFlagAndEnvironmentPrecedence(t *testing.T) {
 			if test.want {
 				expected += "--restrict-egress\n"
 			}
-			require.Equal(t, expected, readFile(t, fake.argv))
+			require.Equal(t, expected+strings.Replace(expected, "test", "build", 1), readFile(t, fake.argv))
 			require.Contains(t, readFile(t, filepath.Join(outputDir, "comment.md")), "Render check: passed")
 		})
 	}

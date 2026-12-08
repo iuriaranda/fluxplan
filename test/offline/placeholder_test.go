@@ -99,7 +99,7 @@ sops:
 	require.Contains(t, string(blocked), "blocked by flux-system/cluster-config (not found)")
 
 	var stdout, stderr bytes.Buffer
-	code := cli.Run([]string{"--flate", binary, "--path", repo, "--output-dir", out}, env, &stdout, &stderr)
+	code := cli.Run([]string{"--flate", binary, "--path", repo, "--output-dir", out, "--schema-location", offlineSchemas}, env, &stdout, &stderr)
 	require.Zero(t, code, "stdout: %s\nstderr: %s", stdout.String(), stderr.String())
 	require.Contains(t, stdout.String(), "- Secret `flux-system/cluster-config` (1 keys)")
 	outputs := []string{stdout.String(), stderr.String()}
