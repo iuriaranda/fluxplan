@@ -51,10 +51,17 @@ Each decision below was made by Iuri on 2026-12-08 unless marked "default".
 
 ### Rendering and engines
 
-- **flux and flate are external binaries.** fluxplan shells out to `flux` (recursive Kustomization build and diff, with local sources) and `flate` (`build hr`, `test`, `diff -o json`). The flux build and diff internals live under `internal/` and cannot be imported. flate is AGPL-3.0, so it must not be linked into the MIT code.
+- **flux and flate are external binaries used for rendering and offline checks.** fluxplan shells out to `flux` for the recursive offline Kustomization build (`flux build kustomization --recursive --local-sources --dry-run`) and to `flate` for HelmRelease rendering (`flate build hr`), the offline render test (`flate test`) and the offline rendered diff against the base branch (`flate diff -o json`). The flux build and diff internals live under `internal/` and cannot be imported. flate is AGPL-3.0, so it must not be linked into the MIT code.
+- **The live diff is computed by fluxplan, natively.** There is one live-diff engine: fluxplan sends the rendered desired objects to the cluster as a client-go server-side dry-run apply and compares the returned object with the live object. fluxplan does not call `flux diff`. Deletions come from the Flux Kustomization inventory and the HelmRelease inventory, as in the reference.
+- **kubeconform is imported as a Go library** (`github.com/yannh/kubeconform/pkg/validator`, Apache-2.0), not run as a binary. Its maintainers describe the library API as not yet stable, so the version is pinned and upgrades are checked by tests.
 - **Everything else is native Go.** All other bash, Python, kubectl and yq logic from the reference is rewritten in Go: YAML handling, sanitizing, redaction, per-resource diffs, comment rendering, capacity and rollout analysis, and cluster access through client-go.
-- **Live diff uses server-side dry-run.** Desired objects are sent to the cluster as server-side apply with `dryRun=All` and the field manager of the owning controller (`kustomize-controller` or `helm-controller`). The returned object is what the apiserver would store, so defaults are on both sides of the diff. The CI identity needs only read and dry-run rights, protected by the caller's dry-run-only admission policy.
+- **Live diff uses server-side dry-run, with the apply semantics of the owning controller:**
+  - **Kustomization-owned objects.** kustomize-controller applies with server-side apply and forced field ownership (`fluxcd/pkg/ssa` `dryRunApply` sets `client.ForceOwnership`). fluxplan's dry-run therefore sets `force=true`, with field manager `kustomize-controller`. Without it, the dry-run fails with a conflict wherever another manager owns a field, for example an HPA on `spec.replicas`.
+  - **HelmRelease-owned objects, server-side apply.** Since Flux 2.8 (helm-controller with Helm 4), new releases use server-side apply, and an existing release uses it only when `spec.upgrade.serverSideApply: enabled` is set. fluxplan's dry-run then uses server-side apply with field manager `helm-controller` (helm-controller sets Helm's managed-fields manager to its controller name).
+  - **HelmRelease-owned objects, client-side apply.** Existing releases keep client-side apply while `spec.upgrade.serverSideApply` is `auto` (the default) and the release was installed with client-side apply. Helm records the method in its release storage, which is kept in Secrets that the CI identity cannot read. fluxplan therefore infers the method from the live object's `metadata.managedFields`: an `Apply` entry for manager `helm-controller` means server-side apply, and an `Update` entry means client-side apply. Client-side apply uses Helm's three-way merge against the previous release manifest, which is also in that Secret. fluxplan cannot reproduce it, so for client-side-apply releases, and when the method cannot be determined, fluxplan compares the desired and live objects directly and marks the live diff of that HelmRelease as **approximate**: a field that the chart removed may still be live and show as changed or unchanged instead of removed. None of the six HelmReleases in homelab sets `serverSideApply`, so existing homelab releases are likely on client-side apply (see open question O4).
+  - The returned object is what the apiserver would store, so defaults are on both sides of the diff. The CI identity needs only read and dry-run rights, protected by the caller's dry-run-only admission policy.
 - **Secret, RBAC and admission policy objects are dropped** before any cluster call and before any output, as in the reference. The reference CI role cannot dry-run them, and it grants no access to core Secrets.
+- **Dropped Secrets are listed by identity only (review suggestion, proposed).** A dropped Secret still appears in the summary table by kind, namespace and name, with its owning Flux object. Its action is `created` or `deleted` when it is new in the rendered head or gone from it (or gone from the Flux inventory). Whether an existing Secret's content changed cannot be told without reading the Secret, which the CI identity cannot do, so it is shown as "present, content not compared". No Secret data or keys are shown.
 
 ### Modes
 
@@ -82,9 +89,15 @@ Each decision below was made by Iuri on 2026-12-08 unless marked "default".
 ### Rollout impact
 
 - **Rollout.** A change to the pod template of a Deployment, StatefulSet or DaemonSet means the workload rolls. A new workload and a deleted workload are reported too.
-- **Downtime expected** when the workload has 1 replica, or its update strategy is `Recreate`.
-- **HA without a PodDisruptionBudget** is a warning. HA means more than 1 replica.
-- **DaemonSets and StatefulSets** are listed with their update strategy (`RollingUpdate` with its parameters, or `OnDelete`).
+- **Downtime expected (corrected mechanism).** Downtime is expected when:
+  - the effective `maxUnavailable` is at least the replica count;
+  - the update strategy is `Recreate`; or
+  - the workload is a 1-replica StatefulSet, because a StatefulSet deletes a pod and recreates it with the same ordinal.
+  A 1-replica Deployment with the default `RollingUpdate` (`maxSurge` 25% rounds up to 1, `maxUnavailable` 25% rounds down to 0) starts the new pod first and stops the old one only after the new one is ready, so it is not flagged. This corrects the earlier wording "when the workload has 1 replica, or its update strategy is `Recreate`", which came from Iuri's 2026-12-08 decision. The intent stays the same: flag downtime risk, and distinguish single-replica from HA workloads.
+- **Surge blocked (new warning).** When a rollout relies on a surge pod, fluxplan warns if the surge pod cannot start next to the old one: a `ReadWriteOnce` or `ReadWriteOncePod` PVC (Multi-Attach), a `hostPort`, or required pod anti-affinity that leaves no other eligible node.
+- **Rollout availability is judged from the workload's own settings:** `maxUnavailable`, `maxSurge` and readiness probes. Without a readiness probe, Kubernetes treats a started container as ready, so the old pod can be stopped before the new one serves traffic. A rollout that relies on a surge pod without readiness probes is reported as a warning.
+- **DaemonSets and StatefulSets** are listed with their update strategy (`RollingUpdate` with its parameters, or `OnDelete`). A DaemonSet's default `RollingUpdate` has `maxUnavailable: 1` and `maxSurge: 0`, so each node's pod is replaced in place.
+- **Drain safety note (moved from rollout impact).** PodDisruptionBudgets do not gate Deployment or StatefulSet rollouts, which do not use the Eviction API. They matter for node drains. The report has a separate "Drain safety" note: an HA workload (more than 1 replica) without a PodDisruptionBudget, or with a PodDisruptionBudget that allows no disruptions, is listed there as a warning. This replaces the earlier "HA without a PodDisruptionBudget is a warning" under rollout impact.
 - **Suspended owners.** Workloads whose owning Kustomization or HelmRelease is suspended, or that are marked reconcile-disabled, are reported as held back, as a warning (reference behaviour).
 
 ### Capacity
@@ -95,7 +108,7 @@ Each decision below was made by Iuri on 2026-12-08 unless marked "default".
 ### Failure policy
 
 - **Exit non-zero only on validation errors or render errors.**
-- **Downtime and capacity issues are warnings** in the report. They do not fail the run.
+- **Downtime, surge-blocked, drain-safety and capacity issues are warnings** in the report. They do not fail the run.
 
 ### Cluster access and auth
 
@@ -107,7 +120,7 @@ Each decision below was made by Iuri on 2026-12-08 unless marked "default".
 
 - **Flags and environment variables only**, no config file. Each action input maps 1:1 to a flag and an environment variable.
 - **Manual runs** print the posted comment Markdown to stdout by default. `--full` prints the full report. `-o json` prints the change records.
-- **Command shape (proposed):** a single main command, `fluxplan`, produces the whole report. Helper subcommands are `fluxplan version`.
+- **Command shape (proposed):** a single main command, `fluxplan`, produces the whole report. The only subcommand is `fluxplan version`.
 
 ### Distribution
 
@@ -150,5 +163,7 @@ Each decision below was made by Iuri on 2026-12-08 unless marked "default".
 ### Open questions
 
 - **O1. `auto` mode when a cluster is configured but unreachable.** Proposed: if the kubeconfig names a cluster and the connection fails, report the live sections as failed (not skipped) and exit non-zero, because the caller asked for live results. If no kubeconfig is present, run offline mode. An explicit `--mode live` always fails when the cluster is unreachable.
-- **O2. HA workload where the PodDisruptionBudget allows no disruption** (`disruptionsAllowed: 0`, for example `minAvailable` equal to replicas). Proposed: report it as a warning, like a missing PodDisruptionBudget, because a rollout would stall.
+- **O2. HA workload with a PodDisruptionBudget that allows no disruptions** (`disruptionsAllowed: 0`, for example `minAvailable` equal to replicas). Proposed: list it in the drain-safety note as a warning, because a node drain would be blocked. It does not affect rollouts. (Corrected: the earlier wording said "a rollout would stall".)
 - **O3. Kubeconfig inside the container action.** A Docker container action sees the workspace, a temporary `/github/home` and the runner temp directory, but not the runner user's `~/.kube/config`. Proposed: the caller writes the kubeconfig under the runner temp directory or `/github/home`, never inside the GitOps checkout, and passes its path through the `kubeconfig` input.
+- **O4. HelmReleases on client-side apply.** None of the six HelmReleases in homelab sets `spec.upgrade.serverSideApply`, so existing releases are likely on client-side apply, and their live diff would be marked approximate. Proposed: accept the approximate live diff for those releases. The alternative is for homelab to set `spec.upgrade.serverSideApply: enabled`, which changes how Flux applies those releases and is a separate change.
+- **O5. Dropped Secrets listed by identity (review suggestion).** Proposed: adopt it as written in "Rendering and engines". It adds information without exposing Secret data.
