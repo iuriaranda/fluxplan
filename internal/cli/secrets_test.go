@@ -94,7 +94,7 @@ func TestOfflineSecretCanary(t *testing.T) {
 				warning := "Secrets could not be listed: " + tt.reason + "."
 				require.Contains(t, comment, "**0 created / 0 changed / 0 deleted**\n\n⚠️ "+warning+"\n")
 				require.Contains(t, full, "⚠️ "+warning+"\n")
-				require.JSONEq(t, `{"status":"ok","base":"main","changes":[],"suppressed":[],"secretWarning":"`+warning+`"}`, json)
+				require.JSONEq(t, `{"status":"partial","base":"main","changes":[],"suppressed":[],"secretWarning":"`+warning+`"}`, json)
 			}
 		})
 	}

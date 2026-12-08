@@ -228,7 +228,7 @@ func placeholderTempDir(path string) (string, error) {
 			break
 		}
 	}
-	return privateTempDir(root, "fluxplan-placeholder-")
+	return privateTempDir(root, placeholderPrefix)
 }
 
 func privateTempDir(root, pattern string) (string, error) {
@@ -250,7 +250,8 @@ func privateTempDir(root, pattern string) (string, error) {
 			return "", errors.New("no temporary directory outside the checkout")
 		}
 	}
-	return os.MkdirTemp(tempRoot, pattern)
+	sweepBaseCopies(tempRoot)
+	return makeTrackedTempDir(tempRoot, pattern)
 }
 
 var kubernetesKey = regexp.MustCompile(`^[-._a-zA-Z0-9]+$`)
@@ -277,7 +278,7 @@ type placeholderSupply struct {
 
 func (supply *placeholderSupply) cleanup() {
 	for _, file := range supply.files {
-		_ = os.RemoveAll(filepath.Dir(file))
+		removeTrackedTempDir(filepath.Dir(file))
 	}
 }
 

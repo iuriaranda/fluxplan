@@ -88,7 +88,10 @@ func Run(args, env []string, stdout, stderr io.Writer) int {
 
 	result := report{Status: "ok", Base: *base, Changes: []change{}, Suppressed: []withheld{}}
 	limits := commentLimits{bytes: *maxCommentBytes, reportURL: *reportURL}
+	rendered, finish := startRenderRun()
+	defer finish()
 	comment, fullReport, err := checkRender(*flate, *path, *restrictEgress, env, stderr, &result, limits)
+	rendered()
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "fluxplan: start flate: %v\n", err)
 		return 2
@@ -160,6 +163,7 @@ func checkRender(binary, path string, restrictEgress bool, env []string, stderr 
 		}
 		rows, err := renderSecretChanges(binary, path, basePath, baseErr, restrictEgress, env, supply.files)
 		if err != nil {
+			result.Status = "partial"
 			result.SecretWarning = "Secrets could not be listed: " + err.Error() + "."
 		} else {
 			result.Changes = append(result.Changes, rows...)

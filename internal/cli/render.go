@@ -30,6 +30,9 @@ func renderReport(r report, limits commentLimits) (posted, full string) {
 			counts[row.Action]++
 		}
 		fmt.Fprintf(&out, "**%d created / %d changed / %d deleted**\n\n", counts[created], counts[changed], counts[deleted])
+		if r.SecretWarning != "" {
+			fmt.Fprintf(&out, "⚠️ %s\n\n", r.SecretWarning)
+		}
 		if len(r.Changes) > 0 {
 			out.WriteString("| | Kind | Namespace/Name | Owner | What changed |\n| --- | --- | --- | --- | --- |\n")
 			for _, row := range r.Changes {
@@ -38,16 +41,7 @@ func renderReport(r report, limits commentLimits) (posted, full string) {
 					actionLabel(row.Action), cell(plain(row.Kind)), cell(name), cell(plain(row.Owner.label())), cell(plain(row.WhatChanged)))
 			}
 		}
-		if r.SecretWarning != "" {
-			if len(r.Changes) > 0 {
-				out.WriteByte('\n')
-			}
-			fmt.Fprintf(&out, "⚠️ %s\n", r.SecretWarning)
-		}
 		if len(r.Changes) == 0 {
-			if r.SecretWarning != "" {
-				out.WriteByte('\n')
-			}
 			out.WriteString("No rendered changes. Kustomizations and HelmReleases render the same as the base branch.\n")
 		}
 		if len(r.Suppressed) > 0 {
