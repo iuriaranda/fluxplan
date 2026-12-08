@@ -69,6 +69,11 @@ symlinks, so `git` must be on PATH. It discards stderr from that call, and a
 parse error names only the document number. If listing Secrets fails, the
 report shows a warning and the run keeps its exit code.
 
+The base copy comes from `git archive`, so it leaves out paths marked
+`export-ignore` in `.gitattributes` and the contents of submodules. A Secret
+that only lives there shows as created, because it is missing from the base
+copy.
+
 ## Placeholder inputs
 
 When flate reports a missing `postBuild.substituteFrom` Secret or ConfigMap,

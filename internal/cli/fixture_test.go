@@ -101,6 +101,8 @@ diff)
 %s
 ;;
 build)
+# The Secret call must discard stderr: its output may hold Secret values.
+[ ! -e /proc/self/fd/2 ] || [ "$(readlink /proc/self/fd/2)" = /dev/null ] || exit 98
 if [ "$4" = %s ]; then
 %s
 else
