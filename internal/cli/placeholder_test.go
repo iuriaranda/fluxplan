@@ -86,7 +86,7 @@ func TestPlaceholderReport(t *testing.T) {
 			"\n\n- Secret `flux-system/cluster-config` (1 keys)\n\n### Rendered diff")
 		require.Equal(t, 1, strings.Count(markdown, note))
 	}
-	require.JSONEq(t, `{"status":"ok","base":"","changes":[],"suppressed":[],"placeholders":[
+	require.JSONEq(t, `{"status":"ok","live":{"status":"offline","reason":"no kubeconfig configured"},"base":"","changes":[],"suppressed":[],"placeholders":[
 		{"kind":"Secret","namespace":"flux-system","name":"cluster-config","keys":1}
 	]}`, outputs[4])
 }
@@ -160,7 +160,7 @@ func TestPlaceholderKeyValidation(t *testing.T) {
 			require.Equal(t, 1, code)
 			const failure = "## ❌ Render check failed\n\nThe placeholder input for `flux-system/cluster-config` could not be created because one of its keys is not a valid Kubernetes key.\n"
 			require.Equal(t, []string{failure, "", failure, failure}, outputs[:4])
-			require.JSONEq(t, `{"status":"failed","base":"","changes":[],"suppressed":[]}`, outputs[4])
+			require.JSONEq(t, `{"status":"failed","live":{"status":"offline","reason":"no kubeconfig configured"},"base":"","changes":[],"suppressed":[]}`, outputs[4])
 			for _, output := range outputs {
 				require.NotContains(t, output, "bad-key-canary")
 				if len(key) > 2 {

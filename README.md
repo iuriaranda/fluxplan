@@ -32,7 +32,7 @@ The output directory contains `comment.md`, `report-full.md`, and
 `changes.json`. Standard output prints `comment.md` by default. Use `--full`
 for `report-full.md` or `-o json` for `changes.json`. JSON output takes
 precedence when both options are set. When rendering fails, both Markdown
-reports start with the failure and its reason.
+reports show the failure and its reason near the top.
 
 The comment budget counts UTF-8 bytes. fluxplan shortens individual diffs,
 then omits diff bodies or the Details section as needed. The summary table,
@@ -58,6 +58,64 @@ Exit code `0` means success. Exit code `1` means rendering failed or flate's
 diff output was unreadable. Exit code `2` means a usage, renderer startup,
 or output error.
 
+## Live mode
+
+| Flag | Environment variable | Default |
+| --- | --- | --- |
+| `--mode` | `FLUXPLAN_MODE` | `auto` |
+| `--kubeconfig` | `FLUXPLAN_KUBECONFIG` | First path in `KUBECONFIG`, then `$HOME/.kube/config` if it exists |
+| `--rbac-hint` | `FLUXPLAN_RBAC_HINT` | Empty |
+
+| Mode | Behavior |
+| --- | --- |
+| `auto` | Probe when a kubeconfig is available. Otherwise run offline. |
+| `live` | Probe the cluster. A missing or unusable kubeconfig causes a fallback. |
+| `offline` | Run without contacting the cluster. |
+
+The caller establishes connectivity and authentication. Write the kubeconfig
+outside the checkout and the rendered tree, for example under
+`/github/home/.kube/config` or `/github/runner_temp` in the container action.
+fluxplan checks the path after resolving symlinks. Treat the kubeconfig as
+trusted caller input. Client-go honors its authentication settings, and exec
+plugins run with fluxplan's environment.
+
+Before rendering, fluxplan requests `GET /version` and lists namespaces with
+`GET /api/v1/namespaces?limit=1` to check read permission. The probe uses a
+15-second request context. This release implements the probe and the offline
+rendered diff. Live diff, capacity, and live rollout facts are pending.
+
+`changes.json` includes `live.status` and `live.reason`. When
+`GITHUB_OUTPUT` is set, fluxplan also appends `live-status` and
+`live-status-reason` as single-line values.
+
+| `live-status` | Reason |
+| --- | --- |
+| `ok` | The cluster answered a read-only probe. |
+| `offline` | Offline mode was selected or auto mode found no kubeconfig. |
+| `fallback` | A kubeconfig error or connectivity problem prevented the probe. The reason identifies the failure category. |
+| `failed` | The cluster returned HTTP 401 or 403. This is an additional status for a live read rejected by the cluster. |
+
+A fallback puts a warning first in both Markdown reports. It shows only the
+server's scheme and host, including its port when present. It shows `unknown`
+when the server address could not be loaded. The warning counts against the
+comment budget. If the budget is smaller than the warning, the comment keeps
+the whole warning. The full report retains the complete render result.
+
+On HTTP 401 or 403, the live checks section reports the refusal and appends
+the optional RBAC hint. The hint is flattened to one line and
+limited to 500 UTF-8 bytes. A refusal changes an otherwise successful report
+to `partial`. A refusal or fallback leaves the exit code governed by the
+render and validation results. The homelab workflow fails its job when
+`live-status=fallback`. kubeboat runs with `--mode offline`.
+
+Every cluster request goes through a guarded transport. It allows GET for
+reads, lists, watches, and discovery, and allows server-side apply PATCH
+only with the exact content type `application/apply-patch+yaml` and exactly
+one `dryRun=All` query parameter. It blocks other methods and patch types,
+method-override headers, and protocol upgrades such as exec, attach, and
+port forwarding. fluxplan never reads core Secret contents. Callers keep
+their dry-run-only admission policy and can verify its enforcement out of band.
+
 ## Secrets
 
 The offline report lists created and deleted Secrets by identity and owning
@@ -70,18 +128,18 @@ parse error names only the document number. If listing Secrets fails, the
 report shows a warning above the summary table.
 
 In `changes.json`, `ok` means the requested checks completed, `partial` means
-the Secret listing failed while the rest of the report completed, and `failed`
+a live read or Secret listing failed while the rest of the report completed, and `failed`
 means the render check or offline diff failed. Both `ok` and `partial` exit
 with code 0. A `failed` report exits with code 1.
 
 The base copy is capped at 512 MiB of regular file data and 100,000 archive
 entries. Exceeding either cap produces a Secret listing warning.
 
-fluxplan handles SIGINT and SIGTERM during rendering only to clean up. It
-cancels its flate and git child processes, removes its temporary base copy
+fluxplan handles SIGINT and SIGTERM during the live probe and rendering. It
+cancels the probe request and its flate and git child processes, removes its temporary base copy
 and placeholder supply directories, and exits with code 130 or 143,
-respectively, without writing reports. Signals before the first temporary
-directory exists use the default behaviour.
+respectively, without writing reports. In offline mode, signals before the first temporary directory exists use the
+default behaviour.
 
 Before creating either temporary directory, fluxplan removes
 `fluxplan-base-*` and `fluxplan-placeholder-*` directories directly under

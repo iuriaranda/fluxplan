@@ -29,7 +29,7 @@ func TestSecretReportPartialStatus(t *testing.T) {
 	require.Empty(t, stderr)
 	const warning = "Secrets could not be listed: flate exited with status 7."
 	require.Contains(t, comment, "⚠️ "+warning+"\n\nNo rendered changes.")
-	require.JSONEq(t, `{"status":"partial","base":"main","changes":[],"suppressed":[],"secretWarning":"`+warning+`"}`,
+	require.JSONEq(t, `{"status":"partial","live":{"status":"offline","reason":"no kubeconfig configured"},"base":"main","changes":[],"suppressed":[],"secretWarning":"`+warning+`"}`,
 		readFile(t, filepath.Join(dir, "changes.json")))
 }
 

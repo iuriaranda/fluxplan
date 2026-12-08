@@ -22,7 +22,7 @@ func TestRenderPasses(t *testing.T) {
 	comment := readFile(t, filepath.Join(outputDir, "comment.md"))
 	require.Contains(t, comment, "Render check: passed")
 	require.Equal(t, comment, readFile(t, filepath.Join(outputDir, "report-full.md")))
-	require.Equal(t, "{\"status\":\"ok\",\"base\":\"\",\"changes\":[],\"suppressed\":[]}\n", readFile(t, filepath.Join(outputDir, "changes.json")))
+	require.Equal(t, "{\"status\":\"ok\",\"live\":{\"status\":\"offline\",\"reason\":\"no kubeconfig configured\"},\"base\":\"\",\"changes\":[],\"suppressed\":[]}\n", readFile(t, filepath.Join(outputDir, "changes.json")))
 }
 
 func TestRenderFails(t *testing.T) {
@@ -37,7 +37,7 @@ func TestRenderFails(t *testing.T) {
 	require.Equal(t, "## ❌ Render check failed", headline)
 	require.Contains(t, comment, "\x60\x60\x60\nblocked resource\nmissing input\n\x60\x60\x60\n")
 	require.Equal(t, comment, readFile(t, filepath.Join(outputDir, "report-full.md")))
-	require.Equal(t, "{\"status\":\"failed\",\"base\":\"\",\"changes\":[],\"suppressed\":[]}\n", readFile(t, filepath.Join(outputDir, "changes.json")))
+	require.Equal(t, "{\"status\":\"failed\",\"live\":{\"status\":\"offline\",\"reason\":\"no kubeconfig configured\"},\"base\":\"\",\"changes\":[],\"suppressed\":[]}\n", readFile(t, filepath.Join(outputDir, "changes.json")))
 }
 
 func TestRenderFailureFormatsOutput(t *testing.T) {

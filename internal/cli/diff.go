@@ -85,6 +85,7 @@ type change struct {
 
 type report struct {
 	Status     string     `json:"status"`
+	Live       liveCheck  `json:"live"`
 	Base       string     `json:"base"`
 	Changes    []change   `json:"changes"`
 	Suppressed []withheld `json:"suppressed"`

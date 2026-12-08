@@ -39,7 +39,7 @@ func TestOfflineListsSecretIdentities(t *testing.T) {
 	require.NotContains(t, comment, "shared")
 	require.NotContains(t, comment, "<details>")
 	require.NotContains(t, comment, "#### ")
-	require.JSONEq(t, `{"status":"ok","base":"main","suppressed":[],"changes":[
+	require.JSONEq(t, `{"status":"ok","live":{"status":"offline","reason":"no kubeconfig configured"},"base":"main","suppressed":[],"changes":[
 		{"action":"created","apiVersion":"v1","kind":"Secret","namespace":"apps","name":"new","owner":{"kind":"Kustomization","namespace":"flux-system","name":"app","path":""},"whatChanged":"added","edits":[]},
 		{"action":"deleted","apiVersion":"v1","kind":"Secret","namespace":"apps","name":"old","owner":{"kind":"HelmRelease","namespace":"charts","name":"release","path":""},"whatChanged":"removed","edits":[]}
 	]}`, readFile(t, filepath.Join(dir, "changes.json")))
@@ -94,7 +94,7 @@ func TestOfflineSecretCanary(t *testing.T) {
 				warning := "Secrets could not be listed: " + tt.reason + "."
 				require.Contains(t, comment, "**0 created / 0 changed / 0 deleted**\n\n⚠️ "+warning+"\n")
 				require.Contains(t, full, "⚠️ "+warning+"\n")
-				require.JSONEq(t, `{"status":"partial","base":"main","changes":[],"suppressed":[],"secretWarning":"`+warning+`"}`, json)
+				require.JSONEq(t, `{"status":"partial","live":{"status":"offline","reason":"no kubeconfig configured"},"base":"main","changes":[],"suppressed":[],"secretWarning":"`+warning+`"}`, json)
 			}
 		})
 	}
