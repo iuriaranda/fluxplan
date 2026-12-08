@@ -54,14 +54,14 @@ patch image:
 
 func TestOfflineDiffArguments(t *testing.T) {
 	for _, test := range []struct {
-		name        string
-		args, env   []string
-		extra, diff string
+		name                      string
+		args, env                 []string
+		extra, diff, renderedBase string
 	}{
 		{name: "no base"},
-		{name: "base flag", args: []string{"--base", "main"}, diff: "main"},
-		{name: "base env and restricted egress", env: []string{"FLUXPLAN_BASE=trunk", "GITHUB_ACTIONS=true"}, extra: "--restrict-egress\n", diff: "trunk"},
-		{name: "flag wins", args: []string{"--base", "HEAD~1"}, env: []string{"FLUXPLAN_BASE=trunk"}, diff: "HEAD~1"},
+		{name: "base flag", args: []string{"--base", "main"}, diff: "main", renderedBase: "`main`"},
+		{name: "base env and restricted egress", env: []string{"FLUXPLAN_BASE=trunk", "GITHUB_ACTIONS=true"}, extra: "--restrict-egress\n", diff: "trunk", renderedBase: "`trunk`"},
+		{name: "flag wins", args: []string{"--base", "HEAD~1"}, env: []string{"FLUXPLAN_BASE=trunk"}, diff: "HEAD~1", renderedBase: "`HEAD~1`"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fake := fakeFlateCommands(t, flateResult{}, flateResult{stdout: `{"changes":[]}`, stderr: "successful diff diagnostics"})
@@ -75,7 +75,7 @@ func TestOfflineDiffArguments(t *testing.T) {
 				require.Contains(t, comment, "Skipped: no base revision was given (`--base` or FLUXPLAN_BASE).")
 			} else {
 				want += "diff\n-p\n" + path + "\n--base\n" + test.diff + "\n-o\njson\n--no-progress\n" + test.extra
-				require.Contains(t, comment, "Base `"+test.diff+"` · offline")
+				require.Contains(t, comment, "Base "+test.renderedBase+" · offline")
 			}
 			require.Equal(t, want, readFile(t, fake.argv))
 		})
@@ -143,11 +143,11 @@ func TestOfflineDiffDropsNoiseOnlyChanges(t *testing.T) {
 
 func TestOfflineDiffReportsSuppressedEntries(t *testing.T) {
 	code, dir, _, stderr := runOffline(t, flateResult{stdout: `{"suppressed":[
-  {"parent":{"kind":"HelmRelease","namespace":"apps","name":"release"},"side":"old","count":2,"reason":"first|second\nthird"}
+  {"parent":{"kind":"HelmRelease","namespace":"apps","name":"release"},"side":"old","count":2,"reason":"<b>first</b>|second\n@third"}
  ]}`}, nil, nil)
 	require.Zero(t, code, stderr)
 	comment := readFile(t, filepath.Join(dir, "comment.md"))
-	require.Contains(t, comment, "⚠️ 2 entries withheld for HelmRelease apps/release: first\\|second third")
+	require.Contains(t, comment, "⚠️ 2 entries withheld for HelmRelease apps/release: `<b>first</b>|second @third`")
 	require.Contains(t, readFile(t, filepath.Join(dir, "changes.json")), `"side":"old","count":2`)
 }
 
@@ -156,14 +156,16 @@ func TestOfflineDiffFailure(t *testing.T) {
 		name   string
 		result flateResult
 		want   string
+		stderr string
 	}{
-		{"nonzero", flateResult{stdout: "raw-output-canary", stderr: "\x1b[31mbad base\x1b[0m", code: 9}, "`flate diff` exited 9.\n\n```\nbad base\n```\n"},
-		{"invalid JSON", flateResult{stdout: "raw-output-canary"}, "The diff output could not be read: expected a diff object or array."},
-		{"trailing JSON", flateResult{stdout: "{} {} raw-output-canary"}, "The diff output could not be read: invalid diff JSON."},
+		{"nonzero", flateResult{stdout: "raw-output-canary", stderr: "\x1b[31mbad base\x1b[0m", code: 9}, "`flate diff` exited 9.\n\n```\nbad base\n```\n", ""},
+		{"invalid JSON", flateResult{stdout: "raw-output-canary"}, "The diff output could not be read: expected a diff object or array.", "fluxplan: read diff: expected a diff object or array\n"},
+		{"trailing JSON", flateResult{stdout: "{} {} raw-output-canary"}, "The diff output could not be read: invalid diff JSON.", "fluxplan: read diff: invalid diff JSON\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			code, dir, stdout, stderr := runOffline(t, test.result, nil, nil)
 			require.Equal(t, 1, code, stderr)
+			require.Equal(t, test.stderr, stderr)
 			comment := readFile(t, filepath.Join(dir, "comment.md"))
 			require.True(t, strings.HasPrefix(comment, "## ❌ Render check failed\n\n"))
 			require.Contains(t, comment, test.want)
@@ -195,7 +197,7 @@ func TestOfflineDiffUnreadableReason(t *testing.T) {
 			require.Equal(t, 1, code, stderr)
 			comment := readFile(t, filepath.Join(dir, "comment.md"))
 			require.Equal(t, "## ❌ Render check failed\n\nThe diff output could not be read: "+test.reason+".\n", comment)
-			require.Contains(t, strings.Split(stderr, "\n"), "fluxplan: read diff: "+test.reason)
+			require.Equal(t, "fluxplan: read diff: "+test.reason+"\n", stderr)
 			for _, output := range []string{comment, readFile(t, filepath.Join(dir, "report-full.md")), readFile(t, filepath.Join(dir, "changes.json")), stdout, stderr} {
 				require.NotContains(t, output, "SECRETVALUE-canary")
 				require.NotContains(t, output, "raw-output-canary")

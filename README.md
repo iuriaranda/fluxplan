@@ -43,6 +43,11 @@ exceed the budget. Long rendering logs are shortened in `comment.md` as well.
 the uploaded report artifact with `--report-url` to link to it from truncation
 notices.
 
+Markdown reports strip ANSI escapes and invisible control characters from
+pull-request text. Text that could become Markdown, a link, or a mention is
+shown as inline code. Collapsible headings use escaped HTML text. YAML and
+renderer logs use fences longer than any backtick run in their content.
+
 Exit code `0` means success. Exit code `1` means rendering failed or flate's
 diff output was unreadable. Exit code `2` means a usage, renderer startup,
 or output error.
