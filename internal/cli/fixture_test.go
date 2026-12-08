@@ -50,9 +50,13 @@ type flateResult struct {
 	code           int
 }
 
-func fakeFlateCommands(t *testing.T, render, diff flateResult) fakeFlate {
+func fakeFlateCommands(t *testing.T, render, diff flateResult, build ...flateResult) fakeFlate {
 	t.Helper()
-	return fakeFlateSecrets(t, "", render, diff, flateResult{stdout: "[]"}, flateResult{stdout: "[]"})
+	var full flateResult
+	if len(build) != 0 {
+		full = build[0]
+	}
+	return fakeFlateBuild(t, "", render, diff, flateResult{stdout: "[]"}, flateResult{stdout: "[]"}, full)
 }
 
 func fakeFlateSecrets(t *testing.T, repo string, render, diff, headSecrets, baseSecrets flateResult, supplied ...flateResult) fakeFlate {
@@ -67,6 +71,16 @@ type baseFlateResults struct {
 }
 
 func fakeFlateWithBase(t *testing.T, repo string, render, diff, headSecrets, baseSecrets flateResult, base baseFlateResults, supplied ...flateResult) fakeFlate {
+	t.Helper()
+	return fakeFlateWithResults(t, repo, render, diff, headSecrets, baseSecrets, flateResult{}, base, supplied...)
+}
+
+func fakeFlateBuild(t *testing.T, repo string, render, diff, headSecrets, baseSecrets, build flateResult, supplied ...flateResult) fakeFlate {
+	t.Helper()
+	return fakeFlateWithResults(t, repo, render, diff, headSecrets, baseSecrets, build, baseFlateResults{}, supplied...)
+}
+
+func fakeFlateWithResults(t *testing.T, repo string, render, diff, headSecrets, baseSecrets, build flateResult, base baseFlateResults, supplied ...flateResult) fakeFlate {
 	t.Helper()
 	dir := t.TempDir()
 	fake := fakeFlate{
@@ -127,11 +141,15 @@ fi
 %[10]s
 ;;
 build)
-# The Secret call must discard stderr: its output may hold Secret values.
-[ ! -e /proc/self/fd/2 ] || [ "$(readlink /proc/self/fd/2)" = /dev/null ] || exit 98
+# The rollout lookup is also a -p build, so it is matched before validation.
 if [ "$4" = --only-kinds=PersistentVolumeClaim,Kustomization,HelmRelease ]; then
+%[14]s
+fi
+if [ "$2" = -p ]; then
 %[13]s
 fi
+# The Secret call must discard stderr: its output may hold Secret values.
+[ ! -e /proc/self/fd/2 ] || [ "$(readlink /proc/self/fd/2)" = /dev/null ] || exit 98
 if [ "$4" = %[4]s ]; then
 %[11]s
 else
@@ -139,7 +157,7 @@ else
 fi
 ;;
 esac
-`, shellQuote(fake.argv), shellQuote(fake.env), shellQuote(fake.supplies), shellQuote(repo), base.suppliedTest.shell(), base.test.shell(), cases.String(), render.shell(), diffWithSupply.shell(), diff.shell(), headSecrets.shell(), baseSecrets.shell(), base.rollout.shell())
+`, shellQuote(fake.argv), shellQuote(fake.env), shellQuote(fake.supplies), shellQuote(repo), base.suppliedTest.shell(), base.test.shell(), cases.String(), render.shell(), diffWithSupply.shell(), diff.shell(), headSecrets.shell(), baseSecrets.shell(), build.shell(), base.rollout.shell())
 	require.NoError(t, os.WriteFile(fake.path, []byte(script), 0o755))
 	return fake
 }

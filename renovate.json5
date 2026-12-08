@@ -8,6 +8,16 @@
       "matchStrings": [
         "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)[ \\t]*\\r?\\n[ \\t]*[A-Z_][A-Z0-9_]*:[ \\t]*(?<currentValue>[^\\s#]+)"
       ]
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^internal/cli/schemas\\.go$/"
+      ],
+      "matchStrings": [
+        "// renovate: datasource=(?<datasource>\\S+) packageName=(?<packageName>\\S+) currentValue=(?<currentValue>\\S+)[ \\t]*\\r?\\nconst (?<depName>[A-Za-z][A-Za-z0-9]*) = \"(?<currentDigest>[a-f0-9]{40})\""
+      ],
+      "autoReplaceStringTemplate": "// renovate: datasource={{datasource}} packageName={{packageName}} currentValue={{currentValue}}\nconst {{depName}} = \"{{newDigest}}\""
     }
   ],
   "packageRules": [
@@ -15,6 +25,13 @@
       "description": "flate update PRs must pass the flate-escape check.",
       "matchDepNames": ["github.com/home-operations/flate"],
       "labels": ["flate"]
+    },
+    {
+      "description": "Go toolchain pin in go.mod: bump patch releases with a chore commit.",
+      "matchManagers": ["gomod"],
+      "matchDepTypes": ["toolchain"],
+      "semanticCommitType": "chore",
+      "semanticCommitScope": "deps"
     }
   ]
 }

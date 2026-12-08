@@ -33,14 +33,8 @@ type resourceDetail struct {
 func (limits commentLimits) fitReport(summary, fullSummary string, details []resourceDetail) (posted, full string) {
 	link := limits.reportLink()
 	full, _ = assembleReport(fullSummary, details, -1, link)
-	if summary == fullSummary && len(full) <= limits.bytes {
-		return full, full
-	}
-	if summary != fullSummary {
-		candidate, _ := assembleReport(summary, details, -1, link)
-		if len(candidate) <= limits.bytes {
-			return candidate, full
-		}
+	if candidate, _ := assembleReport(summary, details, -1, link); len(candidate) <= limits.bytes {
+		return candidate, full
 	}
 	if len(details) == 0 {
 		return summary + fmt.Sprintf("\n_The summary exceeds the %d-byte comment budget. See %s._\n", limits.bytes, link), full
@@ -55,9 +49,13 @@ func (limits commentLimits) fitReport(summary, fullSummary string, details []res
 				return candidate, full
 			}
 		}
-		if candidate, ok := fitDetails(summary, details, 0, target, limits.bytes, link, note); ok {
-			return candidate, full
-		}
+	}
+	// The zero-cap fallback runs even when the summary is longer than target.
+	// It keeps the 400-byte commentMargin, so the comment keeps room for later
+	// sections. With the validation summary, a 1100-byte budget therefore omits
+	// the Details section instead of showing an empty one.
+	if candidate, ok := fitDetails(summary, details, 0, limits.bytes-max(commentMargin, len(note)), limits.bytes, link, note); ok {
+		return candidate, full
 	}
 
 	// Prefer the full notice, but never let it push a summary that fits over the budget.

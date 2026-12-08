@@ -90,10 +90,11 @@ type report struct {
 	Changes    []change   `json:"changes"`
 	Suppressed []withheld `json:"suppressed"`
 
-	Placeholders   []placeholderRef `json:"placeholders,omitempty"`
-	Rollout        *rolloutReport   `json:"rollout,omitempty"`
-	RolloutWarning string           `json:"rolloutWarning,omitempty"`
-	SecretWarning  string           `json:"secretWarning,omitempty"`
+	Placeholders   []placeholderRef  `json:"placeholders,omitempty"`
+	Rollout        *rolloutReport    `json:"rollout,omitempty"`
+	RolloutWarning string            `json:"rolloutWarning,omitempty"`
+	SecretWarning  string            `json:"secretWarning,omitempty"`
+	Validation     *validationReport `json:"validation,omitempty"`
 
 	// Rows filtered from the displayed diff can still have rollout findings.
 	rolloutOnly []change

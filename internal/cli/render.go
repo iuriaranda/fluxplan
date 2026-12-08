@@ -15,6 +15,7 @@ func renderReport(r report, limits commentLimits) (posted, full string) {
 	var out strings.Builder
 	out.WriteString("## fluxplan report\n\nRender check: passed\n\n")
 	writePlaceholderReport(&out, r.Placeholders)
+	validationAt := out.Len()
 	out.WriteString("### Rendered diff\n\n")
 	if r.Base == "" {
 		out.WriteString("Skipped: no base revision was given (`--base` or FLUXPLAN_BASE).\n")
@@ -54,10 +55,7 @@ func renderReport(r report, limits commentLimits) (posted, full string) {
 		}
 	}
 	summary := out.String()
-	out.Reset()
-	out.WriteString("\n### Live checks\n\nSkipped: offline mode. The live diff, capacity and live rollout facts need cluster access.\n")
-	postedSummary := summary + fitRollout(r, limits.bytes-len(summary)-out.Len()) + out.String()
-	fullSummary := summary + renderRollout(r, rolloutFullLimit) + out.String()
+	live := "\n### Live checks\n\nSkipped: offline mode. The live diff, capacity and live rollout facts need cluster access.\n"
 	if len(r.Changes) > 0 {
 		var lastOwner string
 		for _, row := range r.Changes {
@@ -75,6 +73,13 @@ func renderReport(r report, limits commentLimits) (posted, full string) {
 			details = append(details, resourceDetail{header.String(), resourceDiff(row, limits.redact)})
 		}
 	}
+	// Validation findings are failures, so they take their room first. The
+	// shortest rollout section stays reserved for the rollout counts.
+	validation, commentFindings, fullFindings := renderValidation(r.Validation, limits.bytes-len(summary)-len(live)-len(renderRollout(r, 0)))
+	prefix, suffix := summary[:validationAt]+validation, summary[validationAt:]
+	room := limits.bytes - len(prefix) - len(commentFindings) - len(suffix) - len(live)
+	postedSummary := prefix + commentFindings + suffix + fitRollout(r, room) + live
+	fullSummary := prefix + fullFindings + suffix + renderRollout(r, rolloutFullLimit) + live
 	return limits.fitReport(postedSummary, fullSummary, details)
 }
 

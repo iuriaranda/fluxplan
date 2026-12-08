@@ -57,3 +57,19 @@ func flateEnv(env []string) []string {
 	}
 	return allowed
 }
+
+func runValidationBuild(binary, path string, restrictEgress bool, env, supply []string, options validationOptions) (*validationReport, string, error) {
+	cmd := flateCommand(binary, env, restrictEgress, supply, "build", "-p", path)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, "", err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, "", err
+	}
+	report := options.validate(stdout)
+	err = cmd.Wait()
+	return report, stderr.String(), err
+}

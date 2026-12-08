@@ -111,7 +111,7 @@ spec:
 	run := func(t *testing.T) (string, string) {
 		t.Helper()
 		var stdout, stderr bytes.Buffer
-		code := cli.Run([]string{"--flate", binary, "--path", repo, "--base", base, "--output-dir", out}, env, &stdout, &stderr)
+		code := cli.Run([]string{"--flate", binary, "--path", repo, "--base", base, "--output-dir", out, "--schema-location", offlineSchemas}, env, &stdout, &stderr)
 		require.Zero(t, code, "stdout: %s\nstderr: %s", stdout.String(), stderr.String())
 		read := func(name string) string {
 			t.Helper()
@@ -282,7 +282,7 @@ func (f rolloutCheckout) run(binary, base string) (string, string) {
 	f.t.Helper()
 	out := f.t.TempDir()
 	var stdout, stderr bytes.Buffer
-	code := cli.Run([]string{"--flate", binary, "--path", f.repo, "--base", base, "--output-dir", out}, f.env, &stdout, &stderr)
+	code := cli.Run([]string{"--flate", binary, "--path", f.repo, "--base", base, "--output-dir", out, "--schema-location", offlineSchemas}, f.env, &stdout, &stderr)
 	require.Zero(f.t, code, stderr.String())
 	data, err := os.ReadFile(filepath.Join(out, "changes.json"))
 	require.NoError(f.t, err)

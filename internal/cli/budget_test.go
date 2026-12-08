@@ -131,14 +131,18 @@ func TestSmallCommentBudget(t *testing.T) {
 		want   string
 	}{
 		{"3000", longFencedDiff(t), "_Diff truncated."},
-		{"1100", longFencedDiff(t), "_Diff omitted to keep the comment short."},
+		{"1100", longFencedDiff(t), "_The Details section was omitted to keep the comment short."},
 	} {
 		t.Run(test.budget, func(t *testing.T) {
 			code, dir, _, stderr := runOffline(t, test.diff, []string{"--max-comment-bytes", test.budget}, nil)
 			require.Zero(t, code, stderr)
 			comment := readFile(t, filepath.Join(dir, "comment.md"))
 			require.Contains(t, comment, "| ConfigMap | `large` |")
-			require.Contains(t, comment, "### Details")
+			if test.budget == "1100" {
+				require.NotContains(t, comment, "### Details")
+			} else {
+				require.Contains(t, comment, "### Details")
+			}
 			require.Contains(t, comment, test.want)
 			budget, err := strconv.Atoi(test.budget)
 			require.NoError(t, err)
