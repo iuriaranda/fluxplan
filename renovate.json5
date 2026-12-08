@@ -1,0 +1,20 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^\\.github/workflows/.+\\.ya?ml$/"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)[ \\t]*\\r?\\n[ \\t]*[A-Z_][A-Z0-9_]*:[ \\t]*(?<currentValue>[^\\s#]+)"
+      ]
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "flate update PRs must pass the flate-escape check.",
+      "matchDepNames": ["github.com/home-operations/flate"],
+      "labels": ["flate"]
+    }
+  ]
+}
