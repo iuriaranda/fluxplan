@@ -34,7 +34,7 @@ func TestOfflineModeSelection(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			args := append([]string{"--path", t.TempDir(), "--output-dir", dir, "--flate", fake.path}, tt.args...)
 			require.Equal(t, tt.code, cli.Run(args, tt.env, &stdout, &stderr))
-			require.JSONEq(t, `{"status":"`+tt.overall+`","base":"","changes":[],"suppressed":[],"live":{"status":"`+tt.status+`","reason":"`+tt.reason+`"}}`, readFile(t, filepath.Join(dir, "changes.json")))
+			require.JSONEq(t, `{"status":"`+tt.overall+`","base":"","changes":[],"suppressed":[],"validation":{"checked":0,"skipped":0,"invalid":0},"live":{"status":"`+tt.status+`","reason":"`+tt.reason+`"}}`, readFile(t, filepath.Join(dir, "changes.json")))
 		})
 	}
 }
@@ -142,7 +142,7 @@ func TestLiveModeDecisions(t *testing.T) {
 			args := []string{"--path", t.TempDir(), "--flate", fake.path, "--output-dir", dir, "--mode", tt.mode, "--rbac-hint", "Ask the\ncluster\x00 administrator"}
 			env := []string{"FLUXPLAN_MODE=invalid", "KUBECONFIG=" + config + string(os.PathListSeparator) + "/missing", "GITHUB_OUTPUT=" + output}
 			require.Zero(t, cli.Run(args, env, &stdout, &stderr))
-			require.JSONEq(t, fmt.Sprintf(`{"status":%q,"base":"","changes":[],"suppressed":[],"live":{"status":%q,"reason":%q}}`, tt.wantOverall, tt.wantStatus, tt.wantReason), readFile(t, filepath.Join(dir, "changes.json")))
+			require.JSONEq(t, fmt.Sprintf(`{"status":%q,"base":"","changes":[],"suppressed":[],"validation":{"checked":0,"skipped":0,"invalid":0},"live":{"status":%q,"reason":%q}}`, tt.wantOverall, tt.wantStatus, tt.wantReason), readFile(t, filepath.Join(dir, "changes.json")))
 			require.EqualValues(t, tt.wantProbes, probes.Load())
 			require.Equal(t, "previous=value\nlive-status="+tt.wantStatus+"\nlive-status-reason="+tt.wantReason+"\n", readFile(t, output))
 			switch tt.wantStatus {

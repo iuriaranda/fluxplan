@@ -74,7 +74,7 @@ resources: [configmap.yaml, secret.yaml, rotated.yaml]
 	git("commit", "-qm", "head")
 
 	var stdout, stderr bytes.Buffer
-	code := cli.Run([]string{"--flate", binary, "--path", repo, "--base", "HEAD~1", "--output-dir", out}, []string{path, "HOME=" + home}, &stdout, &stderr)
+	code := cli.Run([]string{"--flate", binary, "--path", repo, "--base", "HEAD~1", "--output-dir", out, "--schema-location", offlineSchemas}, []string{path, "HOME=" + home}, &stdout, &stderr)
 	require.Zero(t, code, "stdout: %s\nstderr: %s", stdout.String(), stderr.String())
 	comment, err := os.ReadFile(filepath.Join(out, "comment.md"))
 	require.NoError(t, err)

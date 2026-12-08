@@ -70,6 +70,7 @@ func TestOfflineDiffArguments(t *testing.T) {
 			args := append([]string{"--flate", fake.path, "--path", path, "--output-dir", dir}, test.args...)
 			require.Zero(t, cli.Run(args, test.env, &stdout, &stderr), stderr.String())
 			want := "test\n-p\n" + path + "\n--no-progress\n" + test.extra
+			validationBuild := "build\n-p\n" + path + "\n--no-progress\n" + test.extra
 			comment := readFile(t, filepath.Join(dir, "comment.md"))
 			if test.diff == "" {
 				require.Contains(t, comment, "Skipped: no base revision was given (`--base` or FLUXPLAN_BASE).")
@@ -85,8 +86,11 @@ func TestOfflineDiffArguments(t *testing.T) {
 				basePath, _, _ := strings.Cut(rest, "\n")
 				require.NotEqual(t, path, basePath)
 				want += "test\n-p\n" + basePath + "\n--no-progress\n" + test.extra
+				want += validationBuild
 				want += "diff\n-p\n" + path + "\n--base\n" + test.diff + "\n-o\njson\n--no-progress\n" + test.extra
 				want += build + path + flags + build + basePath + flags
+			} else {
+				want += validationBuild
 			}
 			require.Equal(t, want, argv)
 		})
@@ -122,7 +126,7 @@ func TestOfflineDiffCreatedAndDeleted(t *testing.T) {
 	require.JSONEq(t, `{"status":"ok","live":{"status":"offline","reason":"no kubeconfig configured"},"base":"main","changes":[
   {"action":"created","apiVersion":"v1","kind":"Namespace","namespace":"","name":"apps","owner":{"kind":"Kustomization","namespace":"flux-system","name":"apps","path":""},"whatChanged":"added","edits":[]},
   {"action":"deleted","apiVersion":"v1","kind":"ConfigMap","namespace":"apps","name":"gone","owner":{"kind":"HelmRelease","namespace":"apps","name":"release","path":"apps/release.yaml"},"whatChanged":"removed","edits":[]}
- ],"suppressed":[]}`, readFile(t, filepath.Join(dir, "changes.json")))
+ ],"suppressed":[],"validation":{"checked":0,"skipped":0,"invalid":0}}`, readFile(t, filepath.Join(dir, "changes.json")))
 }
 
 func TestOfflineDiffExcludesSecrets(t *testing.T) {
@@ -181,7 +185,7 @@ func TestOfflineDiffFailure(t *testing.T) {
 			require.True(t, strings.HasPrefix(comment, "## ❌ Render check failed\n\n"))
 			require.Contains(t, comment, test.want)
 			changes := readFile(t, filepath.Join(dir, "changes.json"))
-			require.JSONEq(t, `{"status":"failed","live":{"status":"offline","reason":"no kubeconfig configured"},"base":"main","changes":[],"suppressed":[]}`, changes)
+			require.JSONEq(t, `{"status":"failed","live":{"status":"offline","reason":"no kubeconfig configured"},"base":"main","changes":[],"suppressed":[],"validation":{"checked":0,"skipped":0,"invalid":0}}`, changes)
 			for _, output := range []string{comment, readFile(t, filepath.Join(dir, "report-full.md")), changes, stdout, stderr} {
 				require.NotContains(t, output, "raw-output-canary")
 			}
@@ -246,7 +250,7 @@ func TestOfflineReportStdout(t *testing.T) {
 			require.Zero(t, code, stderr)
 			require.Equal(t, readFile(t, filepath.Join(dir, test.file)), stdout)
 			if test.file == "changes.json" {
-				require.JSONEq(t, `{"status":"ok","live":{"status":"offline","reason":"no kubeconfig configured"},"base":"main","changes":[{"action":"changed","apiVersion":"v1","kind":"ConfigMap","namespace":"apps","name":"example","owner":{"kind":"Kustomization","namespace":"","name":"","path":""},"whatChanged":"data.value","edits":[{"path":"data.value","change":"changed","old":"before","new":"after"}]}],"suppressed":[]}`, stdout)
+				require.JSONEq(t, `{"status":"ok","live":{"status":"offline","reason":"no kubeconfig configured"},"base":"main","changes":[{"action":"changed","apiVersion":"v1","kind":"ConfigMap","namespace":"apps","name":"example","owner":{"kind":"Kustomization","namespace":"","name":"","path":""},"whatChanged":"data.value","edits":[{"path":"data.value","change":"changed","old":"before","new":"after"}]}],"suppressed":[],"validation":{"checked":0,"skipped":0,"invalid":0}}`, stdout)
 			}
 		})
 	}

@@ -4,7 +4,8 @@ Go tool that validates Flux GitOps PR changes and reports one live diff, capacit
 ## Status
 
 fluxplan runs `flate test` against a GitOps checkout and reports whether
-rendering passed. With a base revision, it also reports the offline rendered diff.
+rendering passed and validates the rendered manifests. With a base revision, it
+also reports the offline rendered diff.
 It runs flate as a separate executable with an allowlisted environment and
 enables egress restrictions by default in GitHub Actions.
 
@@ -40,6 +41,8 @@ Flags override environment variables, which override defaults.
 | `-o`, `--output` | `FLUXPLAN_OUTPUT` | `markdown` |
 | `--output-dir` | `FLUXPLAN_OUTPUT_DIR` | Current directory |
 | `--flate` | `FLUXPLAN_FLATE` | `flate` on PATH |
+| `--kubernetes-version` | `FLUXPLAN_KUBERNETES_VERSION` | `1.35.0` |
+| `--schema-location` (repeatable) | `FLUXPLAN_SCHEMA_LOCATIONS` (newline separated) | Pinned catalogs |
 | `--restrict-egress` | `FLUXPLAN_RESTRICT_EGRESS` | True when `GITHUB_ACTIONS=true` |
 
 The output directory contains `comment.md`, `report-full.md`, and
@@ -49,7 +52,8 @@ precedence when both options are set. When rendering fails, both Markdown
 reports show the failure and its reason near the top.
 
 The comment budget counts UTF-8 bytes. fluxplan shortens individual diffs,
-then omits diff bodies or the Details section as needed. The summary table,
+then omits diff bodies or the Details section as needed. Validation findings
+are limited in the comment and may be shortened further to fit. The summary table,
 warnings, and live checks are always included. If the summary alone exceeds
 the budget, `comment.md` contains the complete summary and a notice and can
 exceed the budget. Long rendering logs keep their first and last lines in `comment.md`, with a marker for the omitted lines.
@@ -68,8 +72,60 @@ content.
 characters such as the C1 character U+009B (the 8-bit CSI), so escape it
 before you show it anywhere.
 
-Exit code `0` means success. Exit code `1` means rendering failed, an explicit `--mode live` could not reach the cluster, or flate's diff output was unreadable. Exit code `2` means a usage, renderer startup,
-or output error.
+Exit code `0` means success. Exit code `1` means rendering or validation
+failed, an explicit `--mode live` could not reach the cluster, or flate's diff output was unreadable. Exit code `2` means a usage,
+renderer startup, or output error.
+
+## Validation
+
+After `flate test` passes, fluxplan validates the head's rendered manifests
+with kubeconform, with or without `--base`. Secret documents are skipped.
+Missing schemas are counted by group and kind without failing the run. Invalid
+resources or validation setup failures exit with code `1`; the rendered diff
+is still included when available. An invalid Kubernetes version is a usage
+error (exit `2`). Supply the version as `MAJOR.MINOR.PATCH`.
+
+The default catalogs are `yannh/kubernetes-json-schema` and
+`datreeio/CRDs-catalog`, pinned to commits in `internal/cli/schemas.go` and
+tracked by Renovate. Validation downloads schemas from
+`raw.githubusercontent.com` by default. The `--restrict-egress` flag applies
+only to flate. To validate without network access, pass `--schema-location`
+with a local mirror directory or a kubeconform schema path template. Custom
+locations replace both pinned catalogs. Repeating `--schema-location` sets
+the entire list and overrides `FLUXPLAN_SCHEMA_LOCATIONS`.
+
+fluxplan downloads remote schemas itself and gives kubeconform a local copy.
+A resource whose kind, API group or version is not a plain name is invalid,
+with the fixed message "resource kind/apiVersion is not a plain name". The
+same applies when a top-level key (also inside List items) matches `kind` or
+`apiVersion` case-insensitively but is spelled differently, such as `KIND` or
+a `Kind` written with U+212A or a `!!binary` key, and when kubeconform's own
+reading of the kind or apiVersion differs from the exact keys. fluxplan
+expands Lists the way kubeconform does at every depth, including a List nested
+in another List and an `Items` key spelled differently. A rejected resource is
+listed with its kind, namespace and name when those are plain names. A document
+that kubeconform cannot convert, such as one with a `.inf` value, is invalid
+with the message "resource could not be parsed". Remote schema locations must use
+`https`, and a placeholder in a remote location must start a path segment. Schema downloads, including every redirect
+and every `$ref` inside a schema, must stay under the configured catalog
+prefixes or inside a local schema directory. Downloads refuse `http://` and
+`file://` references, and refuse connections to loopback, link-local, private,
+unspecified and multicast addresses, and other special-use ranges such as
+`100.64.0.0/10`, `198.18.0.0/15`, `192.0.0.0/24`, `0.0.0.0/8`, `240.0.0.0/4`,
+`2002::/16`, the NAT64 prefixes, the IPv4 documentation ranges
+(`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`), `192.88.99.0/24`,
+SIIT IPv4-translated addresses (`::ffff:0:0:0/96`) and deprecated
+IPv4-compatible IPv6 addresses (`::/96`). Schema downloads do not use a proxy, and
+each request has a 30-second timeout. One schema document is limited to
+32 MiB, and one run loads at most 10000 schema documents and 512 MiB in
+total. If a schema cannot be downloaded, the report says "schemas could not
+be downloaded", validation stops, and the run fails. If the schema host
+resolves to a blocked address, the report names that address instead. Networks
+that use a fake-IP proxy (`198.18.0.0/15`) or shared address space
+(`100.64.0.0/10`) can hit this; pass `--schema-location` with a local mirror
+to validate without network access. If a limit is exceeded,
+the report says "schema download limit exceeded" instead. The schema URLs reveal resource kinds, API groups and versions to the
+schema host.
 
 ## Live mode
 
@@ -146,13 +202,13 @@ The base copy is capped at 512 MiB of regular file data and 100,000 archive
 entries. Exceeding either cap produces a Secret listing warning.
 
 fluxplan handles SIGINT and SIGTERM during the live probe and rendering. It
-cancels the probe request and its flate and git child processes, removes its temporary base copy
-and placeholder supply directories, and exits with code 130 or 143,
+cancels the probe request and its flate and git child processes, removes its temporary base copy,
+placeholder supply and schema cache directories, and exits with code 130 or 143,
 respectively, without writing reports. In offline mode, signals before the first temporary directory exists use the
 default behaviour.
 
 Before creating either temporary directory, fluxplan removes
-`fluxplan-base-*` and `fluxplan-placeholder-*` directories directly under
+`fluxplan-base-*`, `fluxplan-placeholder-*` and `fluxplan-schemas-*` directories directly under
 the temporary root whose modification time is older than one hour. It only
 removes directories owned by the current user.
 

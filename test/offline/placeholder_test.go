@@ -113,7 +113,7 @@ sops:
 	require.Equal(t, 1, blockedExit.ExitCode())
 	require.Contains(t, string(blocked), "blocked by flux-system/cluster-config (not found)")
 
-	args := []string{"--flate", binary, "--path", repo, "--output-dir", out}
+	args := []string{"--flate", binary, "--path", repo, "--output-dir", out, "--schema-location", offlineSchemas}
 	if change != "" {
 		git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "base")
 		switch change {

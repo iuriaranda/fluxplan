@@ -1,0 +1,145 @@
+package cli
+
+import (
+	"regexp"
+	"strings"
+
+	"github.com/yannh/kubeconform/pkg/resource"
+	"go.yaml.in/yaml/v3"
+)
+
+const maxMergeDepth = 100
+
+// kubeconformResources returns the resources kubeconform validates for one
+// rendered document: the items of a List, or the document itself.
+func kubeconformResources(raw []byte) []resource.Resource {
+	return (&resource.Resource{Bytes: raw}).Resources()
+}
+
+// mappingKeyName returns the string a mapping key stands for, following
+// aliases and decoding !!binary keys the way the YAML-to-JSON conversion does.
+func mappingKeyName(key *yaml.Node) (string, bool) {
+	for depth := 0; key != nil && key.Kind == yaml.AliasNode && depth < maxMergeDepth; depth++ {
+		key = key.Alias
+	}
+	if key == nil || key.Kind != yaml.ScalarNode {
+		return "", false
+	}
+	if key.ShortTag() == "!!binary" {
+		// Node.Decode only base64-decodes a !!binary scalar into a string.
+		var decoded string
+		if err := key.Decode(&decoded); err != nil {
+			return "", false
+		}
+		return decoded, true
+	}
+	return key.Value, true
+}
+
+// hasVariantIdentityKey reports whether a mapping, including mappings merged
+// into it with "<<", has a key that matches "kind" or "apiVersion"
+// case-insensitively (with Unicode folding, as encoding/json does) but is not
+// spelled exactly that way. kubeconform can read such a key instead of the
+// exact one.
+func hasVariantIdentityKey(node *yaml.Node) bool {
+	return scanIdentityKeys(node, 0)
+}
+
+func scanIdentityKeys(node *yaml.Node, depth int) bool {
+	if node == nil || depth > maxMergeDepth {
+		return depth > maxMergeDepth
+	}
+	if node.Kind == yaml.AliasNode {
+		return scanIdentityKeys(node.Alias, depth+1)
+	}
+	if node.Kind != yaml.MappingNode {
+		return false
+	}
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		key, value := node.Content[i], node.Content[i+1]
+		if key.ShortTag() == "!!merge" {
+			if value.Kind == yaml.SequenceNode {
+				for _, merged := range value.Content {
+					if scanIdentityKeys(merged, depth+1) {
+						return true
+					}
+				}
+			} else if scanIdentityKeys(value, depth+1) {
+				return true
+			}
+			continue
+		}
+		name, ok := mappingKeyName(key)
+		if !ok {
+			// A non-scalar key cannot be a JSON object key; kubeconform fails to parse it.
+			continue
+		}
+		if name != "kind" && strings.EqualFold(name, "kind") {
+			return true
+		}
+		if name != "apiVersion" && strings.EqualFold(name, "apiVersion") {
+			return true
+		}
+	}
+	return false
+}
+
+// kubeconformIdentity returns the kind and apiVersion kubeconform uses for a
+// resource. FromStream computes Signature() before validation, which caches it,
+// so later lookups return the same case-insensitive reading.
+func kubeconformIdentity(raw []byte) (kind, apiVersion string, err error) {
+	signature, err := (&resource.Resource{Bytes: raw}).Signature()
+	return signature.Kind, signature.Version, err
+}
+
+// plainObjectName matches a Kubernetes object name or namespace that is safe
+// to repeat in the report: a DNS subdomain.
+var plainObjectName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
+
+// exactMappingValue returns the value of the one key spelled exactly key in a
+// mapping. found is false when the key is missing or appears more than once
+// with different values.
+func exactMappingValue(node *yaml.Node, key string) (*yaml.Node, bool) {
+	if node == nil || node.Kind != yaml.MappingNode {
+		return nil, false
+	}
+	var found *yaml.Node
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		k := node.Content[i]
+		if k.Kind != yaml.ScalarNode || k.ShortTag() == "!!binary" || k.Value != key {
+			continue
+		}
+		value := node.Content[i+1]
+		if found != nil && (found.Kind != value.Kind || found.Value != value.Value || found.Tag != value.Tag) {
+			return nil, false
+		}
+		found = value
+	}
+	return found, found != nil
+}
+
+func exactScalar(node *yaml.Node, key string) string {
+	value, ok := exactMappingValue(node, key)
+	if !ok || value.Kind != yaml.ScalarNode || value.ShortTag() == "!!binary" {
+		return ""
+	}
+	return value.Value
+}
+
+// safeResourceIdentity returns the kind, namespace and name of a rendered
+// document, leaving out any part that is not a plain name.
+func safeResourceIdentity(doc *yaml.Node) validationError {
+	var identity validationError
+	if kind := exactScalar(doc, "kind"); plainKind.MatchString(kind) {
+		identity.Kind = kind
+	}
+	if metadata, ok := exactMappingValue(doc, "metadata"); ok {
+		if name := exactScalar(metadata, "name"); len(name) <= 253 && plainObjectName.MatchString(name) {
+			identity.Name = name
+		}
+		if namespace := exactScalar(metadata, "namespace"); len(namespace) <= 63 && plainObjectName.MatchString(namespace) {
+			identity.Namespace = namespace
+		}
+	}
+	return identity
+}

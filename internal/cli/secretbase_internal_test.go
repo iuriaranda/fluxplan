@@ -487,3 +487,60 @@ func TestRenderRunWaitsForSignalCleanup(t *testing.T) {
 		require.Equal(t, previous, runContext())
 	})
 }
+
+func TestSignalCleanupRemovesSchemaCache(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("TMPDIR", root)
+	f, err := newSchemaFetcher([]string{"testdata/schemas"}, 0)
+	require.NoError(t, err)
+	cache, err := f.cacheDir()
+	require.NoError(t, err)
+	t.Cleanup(f.close)
+	require.DirExists(t, cache)
+	tempDirs.Lock()
+	_, tracked := tempDirs.paths[cache]
+	tempDirs.Unlock()
+	require.True(t, tracked, "schema cache is registered for signal cleanup")
+
+	synctest.Test(t, func(t *testing.T) {
+		_, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		signals := make(chan os.Signal, 1)
+		rendered := make(chan struct{})
+		stop := watchRenderRun(signals, cancel, rendered, func(int) {})
+		defer stop()
+		signals <- syscall.SIGTERM
+		synctest.Wait()
+		close(rendered)
+		synctest.Wait()
+		require.NoDirExists(t, cache)
+	})
+}
+
+func TestSweepRemovesStaleSchemaCaches(t *testing.T) {
+	root := t.TempDir()
+	stale := filepath.Join(root, schemaCachePrefix+"old")
+	fresh := filepath.Join(root, schemaCachePrefix+"fresh")
+	for _, dir := range []string{stale, fresh} {
+		require.NoError(t, os.Mkdir(dir, 0o700))
+	}
+	old := time.Now().Add(-2 * time.Hour)
+	require.NoError(t, os.Chtimes(stale, old, old))
+
+	sweepBaseCopies(root)
+	require.NoDirExists(t, stale)
+	require.DirExists(t, fresh)
+}
+
+func TestSchemaCacheIsPrivate(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	f, err := newSchemaFetcher([]string{"testdata/schemas"}, 0)
+	require.NoError(t, err)
+	cache, err := f.cacheDir()
+	require.NoError(t, err)
+	info, err := os.Stat(cache)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o700), info.Mode().Perm())
+	f.close()
+	require.NoDirExists(t, cache)
+}

@@ -8,12 +8,15 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 )
 
 // Version is the version reported by the command.
 var Version = "dev"
+
+var kubernetesVersionPattern = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
 
 // Run executes fluxplan and returns its exit status.
 func Run(args, env []string, stdout, stderr io.Writer) int {
@@ -30,6 +33,7 @@ func Run(args, env []string, stdout, stderr io.Writer) int {
 		}
 	}
 
+	validation := validationOptions{}
 	diagnostics := &redactingWriter{Writer: stderr, redact: defaultRedactor}
 	stderr = diagnostics
 	var flagOutput bytes.Buffer
@@ -48,7 +52,12 @@ func Run(args, env []string, stdout, stderr io.Writer) int {
 	maxCommentBytes := flags.Int("max-comment-bytes", defaultCommentBytes, "maximum comment size in UTF-8 bytes")
 	reportURL := flags.String("report-url", settings["FLUXPLAN_REPORT_URL"], "URL of the full report artifact")
 	full := flags.Bool("full", false, "print the full report")
-	restrictEgress := flags.Bool("restrict-egress", settings["GITHUB_ACTIONS"] == "true", "restrict renderer network egress")
+	restrictEgress := flags.Bool("restrict-egress", settings["GITHUB_ACTIONS"] == "true", "restrict flate network egress only; schema downloads are not affected")
+	flags.StringVar(&validation.version, "kubernetes-version", envDefault(settings, "FLUXPLAN_KUBERNETES_VERSION", defaultKubernetesVersion), "Kubernetes schema version")
+	flags.Func("schema-location", "kubeconform schema location (repeatable)", func(location string) error {
+		validation.locations = append(validation.locations, location)
+		return nil
+	})
 	var patterns []string
 	flags.Func("redact-key", "extra credential key suffix pattern (repeatable)", func(pattern string) error {
 		patterns = append(patterns, pattern)
@@ -77,6 +86,10 @@ func Run(args, env []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
+	if !kubernetesVersionPattern.MatchString(validation.version) {
+		_, _ = fmt.Fprintln(stderr, "fluxplan: kubernetes version must use MAJOR.MINOR.PATCH")
+		return 2
+	}
 	if format != "markdown" && format != "json" {
 		_, _ = fmt.Fprintln(stderr, "fluxplan: output must be markdown or json")
 		return 2
@@ -132,6 +145,13 @@ func Run(args, env []string, stdout, stderr io.Writer) int {
 	if !explicit["rbac-hint"] {
 		*rbacHint = settings["FLUXPLAN_RBAC_HINT"]
 	}
+	if locations := settings["FLUXPLAN_SCHEMA_LOCATIONS"]; len(validation.locations) == 0 && locations != "" {
+		for location := range strings.SplitSeq(locations, "\n") {
+			if location = strings.TrimSpace(location); location != "" {
+				validation.locations = append(validation.locations, location)
+			}
+		}
+	}
 	rendered, finish := startRenderRun()
 	defer finish()
 	live := selectLive(*mode, configPath, clipBytes(singleLine(*rbacHint), 500))
@@ -144,7 +164,7 @@ func Run(args, env []string, stdout, stderr io.Writer) int {
 	}
 	warning := live.warning() + live.requiredFailure()
 	limits := commentLimits{bytes: max(0, *maxCommentBytes-len(warning)), reportURL: redact.text(*reportURL), redact: redact}
-	comment, fullReport, err := checkRender(*flate, *path, *restrictEgress, env, stderr, &result, limits)
+	comment, fullReport, err := checkRender(*flate, *path, *restrictEgress, env, stderr, &result, limits, validation)
 	rendered()
 	writeLiveOutputs(settings["GITHUB_OUTPUT"], live, stderr)
 	if err != nil {
@@ -177,7 +197,7 @@ func Run(args, env []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func checkRender(binary, path string, restrictEgress bool, env []string, stderr io.Writer, result *report, limits commentLimits) (string, string, error) {
+func checkRender(binary, path string, restrictEgress bool, env []string, stderr io.Writer, result *report, limits commentLimits, validation validationOptions) (string, string, error) {
 	supply := placeholderSupply{checkoutPath: path}
 	defer supply.cleanup()
 	output, err := supply.test(binary, path, restrictEgress, env, result)
@@ -194,8 +214,11 @@ func checkRender(binary, path string, restrictEgress bool, env []string, stderr 
 	if err != nil {
 		return "", "", err
 	}
+	var basePath string
+	var baseErr error
 	if result.Base != "" {
-		basePath, cleanup, baseErr := extractSecretBase(path, result.Base, env)
+		var cleanup func()
+		basePath, cleanup, baseErr = extractSecretBase(path, result.Base, env)
 		if baseErr == nil {
 			defer cleanup()
 			_, err := supply.test(binary, basePath, restrictEgress, env, result)
@@ -203,6 +226,21 @@ func checkRender(binary, path string, restrictEgress bool, env []string, stderr 
 				return placeholderFailure(result, supplyErr)
 			}
 		}
+	}
+	checked, diagnostics, err := runValidationBuild(binary, path, restrictEgress, env, supply.files, validation)
+	if errors.As(err, &exitErr) {
+		result.Status = "failed"
+		posted, full := failureReport("flate build", exitErr.ExitCode(), diagnostics, limits)
+		return posted, full, nil
+	}
+	if err != nil {
+		return "", "", err
+	}
+	result.Validation = checked
+	if checked.Invalid > 0 || checked.Reason != "" {
+		result.Status = "failed"
+	}
+	if result.Base != "" {
 		raw, diagnostics, err := runDiff(binary, path, result.Base, restrictEgress, env, supply.files)
 		if errors.As(err, &exitErr) {
 			result.Status = "failed"
@@ -222,7 +260,7 @@ func checkRender(binary, path string, restrictEgress bool, env []string, stderr 
 		}
 		rows, err := renderSecretChanges(binary, path, basePath, baseErr, restrictEgress, env, supply.files)
 		if err != nil {
-			if result.Status != "failed" {
+			if result.Status == "ok" {
 				result.Status = "partial"
 			}
 			result.SecretWarning = "Secrets could not be listed: " + err.Error() + "."

@@ -1,0 +1,9 @@
+{
+  "type": "object",
+  "properties": {
+    "data": {
+      "type": "object",
+      "properties": {"removed": {"type": "integer"}}
+    }
+  }
+}

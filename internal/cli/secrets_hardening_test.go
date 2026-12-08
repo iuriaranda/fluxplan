@@ -29,7 +29,7 @@ func TestSecretReportPartialStatus(t *testing.T) {
 	require.Empty(t, stderr)
 	const warning = "Secrets could not be listed: flate exited with status 7."
 	require.Contains(t, comment, "⚠️ "+warning+"\n\nNo rendered changes.")
-	require.JSONEq(t, `{"status":"partial","live":{"status":"offline","reason":"no kubeconfig configured"},"base":"main","changes":[],"suppressed":[],"secretWarning":"`+warning+`"}`,
+	require.JSONEq(t, `{"status":"partial","live":{"status":"offline","reason":"no kubeconfig configured"},"base":"main","changes":[],"suppressed":[],"validation":{"checked":0,"skipped":0,"invalid":0},"secretWarning":"`+warning+`"}`,
 		readFile(t, filepath.Join(dir, "changes.json")))
 }
 
@@ -68,7 +68,7 @@ build)
         printf '%s %s\n' "$$" "$4" > ` + shellQuote(marker) + `
         exec /bin/sleep 5
     fi
-    printf '[]'
+    if [ "$2" = "--only-kinds=Secret" ]; then printf '[]'; fi
     ;;
 esac
 `

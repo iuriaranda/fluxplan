@@ -83,10 +83,10 @@ func TestPlaceholderReport(t *testing.T) {
 	const note = "These inputs could not be read, so each key was rendered as \"placeholder\". Values behind a placeholder are not shown, and changes to them are not reported."
 	for _, markdown := range []string{outputs[0], outputs[2], outputs[3]} {
 		require.Contains(t, markdown, "Render check: passed\n\n### Placeholder inputs\n\n"+note+
-			"\n\n- Secret `flux-system/cluster-config` (1 keys)\n\n### Rendered diff")
+			"\n\n- Secret `flux-system/cluster-config` (1 keys)\n\n### Validation")
 		require.Equal(t, 1, strings.Count(markdown, note))
 	}
-	require.JSONEq(t, `{"status":"ok","live":{"status":"offline","reason":"no kubeconfig configured"},"base":"","changes":[],"suppressed":[],"placeholders":[
+	require.JSONEq(t, `{"status":"ok","live":{"status":"offline","reason":"no kubeconfig configured"},"base":"","changes":[],"suppressed":[],"validation":{"checked":0,"skipped":0,"invalid":0},"placeholders":[
 		{"kind":"Secret","namespace":"flux-system","name":"cluster-config","keys":1}
 	]}`, outputs[4])
 }
@@ -117,7 +117,7 @@ func TestPlaceholderSupplyOutsideCheckout(t *testing.T) {
 	require.NoDirExists(t, filepath.Dir(path))
 }
 
-func TestPlaceholderSupplyUsedByDiffAndSecretBuilds(t *testing.T) {
+func TestPlaceholderSupplyUsedByValidationDiffAndSecretBuilds(t *testing.T) {
 	repo := fixtureRepo(t)
 	writeClusterConfig(t, repo, "  CLUSTER_HOST: ignored\n")
 	fake := fakePlaceholderFlate(t, repo, blockedClusterConfig, flateResult{})
@@ -129,6 +129,7 @@ func TestPlaceholderSupplyUsedByDiffAndSecretBuilds(t *testing.T) {
 	path, _, _ = strings.Cut(path, "\n")
 	supply := "--supply\n" + path + "\n"
 	test := "test\n-p\n" + repo + "\n--no-progress\n"
+	validationBuild := "build\n-p\n" + repo + "\n--no-progress\n"
 	diff := "diff\n-p\n" + repo + "\n--base\nmain\n-o\njson\n--no-progress\n"
 	build := "build\n--only-kinds=Secret\n-p\n"
 	flags := "\n-o\njson\n--no-progress\n"
@@ -136,7 +137,7 @@ func TestPlaceholderSupplyUsedByDiffAndSecretBuilds(t *testing.T) {
 	require.True(t, found, argv)
 	base, _, _ := strings.Cut(rest, "\n")
 	require.NotEqual(t, repo, base)
-	require.Equal(t, base+"\n--no-progress\n"+supply+diff+supply+build+repo+flags+supply+build+base+flags+supply, rest)
+	require.Equal(t, base+"\n--no-progress\n"+supply+validationBuild+supply+diff+supply+build+repo+flags+supply+build+base+flags+supply, rest)
 }
 
 func TestPlaceholderMissingDocument(t *testing.T) {
@@ -241,7 +242,7 @@ func TestPlaceholderReferenceChain(t *testing.T) {
 		require.Equal(t, kind, doc.Kind)
 	}
 	require.ErrorIs(t, decoder.Decode(new(any)), io.EOF)
-	require.Equal(t, 2, strings.Count(readFile(t, fake.argv), "--supply\n"))
+	require.Equal(t, 3, strings.Count(readFile(t, fake.argv), "--supply\n"))
 }
 
 func TestPlaceholderStopsRetrying(t *testing.T) {
@@ -313,7 +314,7 @@ func TestPlaceholderMergesKeysAcrossRevisions(t *testing.T) {
 	require.Equal(t, 1, strings.Count(outputs[2], "- Secret `flux-system/cluster-config`"))
 	require.Contains(t, outputs[2], "- Secret `flux-system/cluster-config` (2 keys)")
 	// The last supply snapshot is from the base Secret build.
-	record := readFile(t, fake.supplies+".4")
+	record := readFile(t, fake.supplies+".5")
 	require.Contains(t, record, "BASE: placeholder")
 	require.Contains(t, record, "HEAD: placeholder")
 	require.Equal(t, 1, strings.Count(record, "kind: Secret"))
@@ -363,12 +364,13 @@ func testPlaceholderBaseOnlySupply(t *testing.T, tempInsideCheckout bool) {
 	}
 	supply := "--supply\n" + path + "\n"
 	baseTest := "test\n-p\n" + base + "\n--no-progress\n"
+	validationBuild := "build\n-p\n" + repo + "\n--no-progress\n"
 	diffCommand := "diff\n-p\n" + repo + "\n--base\nHEAD\n-o\njson\n--no-progress\n"
 	build := "build\n--only-kinds=Secret\n-p\n"
 	flags := "\n-o\njson\n--no-progress\n"
-	require.Equal(t, base+"\n--no-progress\n"+baseTest+supply+diffCommand+supply+
+	require.Equal(t, base+"\n--no-progress\n"+baseTest+supply+validationBuild+supply+diffCommand+supply+
 		build+repo+flags+supply+build+base+flags+supply, rest)
-	for i := range 4 {
+	for i := range 5 {
 		record := readFile(t, fake.supplies+"."+strconv.Itoa(i))
 		require.Contains(t, record, "BASE_HOST: placeholder")
 		require.NotContains(t, record, "base-host-canary")
