@@ -232,6 +232,7 @@ func checkRender(binary, path string, restrictEgress bool, env []string, stderr 
 		}
 	}
 	posted, full := renderReport(*result, limits)
+	result.liveSectionWritten = true
 	return posted, full, nil
 }
 

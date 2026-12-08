@@ -92,6 +92,10 @@ type report struct {
 
 	Placeholders  []placeholderRef `json:"placeholders,omitempty"`
 	SecretWarning string           `json:"secretWarning,omitempty"`
+
+	// liveSectionWritten records that renderReport already wrote the
+	// "Live checks" section, so a failed-render report can add it once.
+	liveSectionWritten bool
 }
 
 func readDiff(raw []byte, r *report) error {

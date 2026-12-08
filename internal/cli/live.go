@@ -188,7 +188,7 @@ func writeLiveOutputs(path string, live liveCheck, stderr io.Writer) {
 func liveReports(comment, full string, result report, warning string, limits commentLimits) (string, string) {
 	// A failed render replaces the report, so it has no "Live checks" section yet.
 	// Add one unless the report already carries it.
-	if result.Status == "failed" && result.Live.Status != liveOffline && !strings.Contains(comment, "\n### Live checks\n") {
+	if result.Status == "failed" && result.Live.Status != liveOffline && !result.liveSectionWritten {
 		section := result.Live.markdown()
 		full += section
 		if len(comment)+len(section) <= limits.bytes {
