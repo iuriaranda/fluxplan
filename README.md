@@ -20,6 +20,8 @@ Flags override environment variables, which override defaults.
 | --- | --- | --- |
 | `--path` | `FLUXPLAN_PATH` | Current directory |
 | `--base` | `FLUXPLAN_BASE` | Empty (skip the rendered diff) |
+| `--max-comment-bytes` | `FLUXPLAN_MAX_COMMENT_BYTES` | 60000 (positive integer) |
+| `--report-url` | `FLUXPLAN_REPORT_URL` | Empty (refer to the workflow artifact by filename) |
 | `--full` | `FLUXPLAN_FULL` | False |
 | `-o`, `--output` | `FLUXPLAN_OUTPUT` | `markdown` |
 | `--output-dir` | `FLUXPLAN_OUTPUT_DIR` | Current directory |
@@ -31,6 +33,15 @@ The output directory contains `comment.md`, `report-full.md`, and
 for `report-full.md` or `-o json` for `changes.json`. JSON output takes
 precedence when both options are set. When rendering fails, both Markdown
 reports start with the failure and its reason.
+
+The comment budget counts UTF-8 bytes. fluxplan shortens individual diffs,
+then omits diff bodies or the Details section as needed. The summary table,
+warnings, and live checks are always included. If the summary alone exceeds
+the budget, `comment.md` contains the complete summary and a notice and can
+exceed the budget. Long rendering logs are shortened in `comment.md` as well.
+`report-full.md` keeps every diff and the full rendering log. Pass the URL of
+the uploaded report artifact with `--report-url` to link to it from truncation
+notices.
 
 Markdown reports strip ANSI escapes and invisible control characters from
 pull-request text. Text that could become Markdown, a link, or a mention is
