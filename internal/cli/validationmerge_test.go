@@ -117,26 +117,42 @@ func TestQuotedMergeKeyIsAnOrdinaryKey(t *testing.T) {
 }
 
 // kubeconform writes a quoted "<<" key back as a plain one when it re-marshals
-// a List item, so the key becomes a merge key after expansion. kubeconform
-// sorts the keys, which puts the merge first, so the item's own kind wins. The
-// layers after the expansion still hold: the item is never validated as the
-// merged kind.
-func TestQuotedMergeKeyInAListItemNeverChangesTheValidatedKind(t *testing.T) {
-	for _, tc := range []struct {
-		name, doc, message string
-	}{
-		{"mapping value at the top of the item", list(invalidItem + "'<<': {kind: Secret}\n"), "got number, want string"},
-		{"Kelvin sign Kind in the merged mapping", list(invalidItem + "'<<': {\"\u212Aind\": Secret}\n"), notPlainName},
-		{"mapping value in data", list("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: a}\ndata: {'<<': {x: 1}}\n"), "got number, want string"},
-		{"scalar value in data", list("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: a}\ndata: {'<<': value}\n"), couldNotParse},
+// a List item, so the key becomes a real merge key after expansion. The check
+// on the original document cannot see it, so the expanded item is checked too.
+// Without that check, an item with no kind of its own took the merged kind:
+// Secret and was skipped.
+func TestQuotedMergeKeyInAListItemIsRejectedAfterExpansion(t *testing.T) {
+	for name, doc := range map[string]string{
+		"mapping value at the top of the item":   list(invalidItem + "'<<': {kind: Secret}\n"),
+		"Kelvin sign Kind in the merged mapping": list(invalidItem + "'<<': {\"\u212Aind\": Secret}\n"),
+		"mapping value in data":                  list("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: a}\ndata: {'<<': {x: 1}}\n"),
+		"scalar value in data":                   list("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: a}\ndata: {'<<': value}\n"),
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := validateOne(tc.doc)
-			require.Equal(t, 1, r.Checked, "%+v", r)
-			require.Equal(t, 1, r.Invalid, "%+v", r)
-			require.Equal(t, tc.message, r.Errors[0].Message)
+		t.Run(name, func(t *testing.T) {
+			requireRejectedAsMerge(t, doc)
 		})
 	}
+}
+
+// An item with no kind or apiVersion of its own takes them from a merge that
+// only exists after kubeconform expands the List.
+func TestQuotedMergeKeyCannotSupplyAListItemsIdentity(t *testing.T) {
+	const noIdentity = "metadata: {name: a}\ndata: {x: 1}\n"
+	for name, item := range map[string]string{
+		"missing kind with a merged kind Secret":   "apiVersion: v1\n" + noIdentity + "'<<': {kind: Secret}\n",
+		"merged kind ConfigMap":                    "apiVersion: v1\n" + noIdentity + "'<<': {kind: ConfigMap}\n",
+		"merged apiVersion on an item without one": "kind: ConfigMap\n" + noIdentity + "'<<': {apiVersion: v1}\n",
+		"merged kind and apiVersion":               noIdentity + "'<<': {kind: Secret, apiVersion: v1}\n",
+		"double-quoted key":                        "apiVersion: v1\n" + noIdentity + "\"<<\": {kind: Secret}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			requireRejectedAsMerge(t, list(item))
+		})
+	}
+	t.Run("the item is not skipped as a Secret", func(t *testing.T) {
+		r := validateOne(list("apiVersion: v1\n" + noIdentity + "'<<': {kind: Secret}\n"))
+		require.NotZero(t, r.Checked, "%+v", r)
+	})
 }
 
 func TestContainsMergeKeyDoesNotFollowAliases(t *testing.T) {

@@ -165,6 +165,13 @@ func (report *validationReport) validateNode(checker validator.Validator, fetche
 				report.reject(nil, couldNotParse)
 				continue
 			}
+			// kubeconform writes a quoted "<<" key back as a plain one, so an
+			// item that passed the check on the original document can carry a
+			// real merge key here.
+			if containsMergeKey(node.Content[0]) {
+				report.reject(node.Content[0], mergeKeyRejected)
+				continue
+			}
 			if failure := report.validateNode(checker, fetcher, version, node.Content[0]); failure != nil {
 				return failure
 			}
