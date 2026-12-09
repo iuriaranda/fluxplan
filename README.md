@@ -153,8 +153,24 @@ plugins run with fluxplan's environment.
 
 Before rendering, fluxplan requests `GET /version` and lists namespaces with
 `GET /api/v1/namespaces?limit=1` to check read permission. The probe uses a
-15-second request context. This release implements the probe and the offline
-rendered diff. Live diff, capacity, and live rollout facts are pending.
+15-second request context. When the probe succeeds, fluxplan also computes the
+live diff for objects that a Kustomization owns. Capacity and live rollout
+facts are pending.
+
+The live diff renders the head with flate, then sends each rendered object to
+the API server as a server-side dry-run apply with `force=true` and the field
+manager `kustomize-controller`. It diffs the object that comes back, which
+carries the server's defaults, against the live object. A field that another
+manager owns, such as `spec.replicas` under a HorizontalPodAutoscaler, takes the
+rendered value and does not cause a conflict. Secrets are never sent. Role,
+ClusterRole, RoleBinding and ClusterRoleBinding objects are counted but not
+sent, because a dry run of them needs `escalate` and `bind`. Admission policy
+objects are counted but not sent. HelmRelease-owned objects are not compared
+live yet. With `--base`, deletions and HelmRelease-owned objects still come from
+the offline comparison. An object that cannot be compared, for example because
+the cluster refuses the dry run, is listed with a fixed reason and sets `status`
+to `partial`. The CI identity needs `create` and `patch` for the kinds that it
+compares. The transport guard still allows only reads and dry-run applies.
 
 `changes.json` includes `live.status` and `live.reason`. When
 `GITHUB_OUTPUT` is set, fluxplan also appends `live-status` and

@@ -96,6 +96,10 @@ type report struct {
 	RolloutWarning string            `json:"rolloutWarning,omitempty"`
 	SecretWarning  string            `json:"secretWarning,omitempty"`
 	Validation     *validationReport `json:"validation,omitempty"`
+	LiveDiff       *liveDiffReport   `json:"liveDiff,omitempty"`
+
+	// LiveDiffWarning says why the live diff could not be computed.
+	LiveDiffWarning string `json:"liveDiffWarning,omitempty"`
 
 	// Rows filtered from the displayed diff can still have rollout findings.
 	rolloutOnly []change

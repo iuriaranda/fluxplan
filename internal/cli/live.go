@@ -27,6 +27,10 @@ type liveCheck struct {
 	hint    string
 	// required is set when an explicit --mode live cannot reach the cluster.
 	required bool
+	// client reads the cluster for the live diff when the probe succeeded.
+	client liveAPI
+	// diffed is set when the live diff is part of the report.
+	diffed bool
 }
 
 var liveProbeTimeout = 15 * time.Second
@@ -57,6 +61,9 @@ func selectLive(mode, path, hint string) liveCheck {
 		return live
 	}
 	live := liveProbeReport(client.Probe(ctx), host, hint)
+	if live.Status == liveOK {
+		live.client = client
+	}
 	// An explicit --mode live requires the cluster: a missing, unusable or
 	// unreachable kubeconfig fails the run instead of falling back.
 	if mode == "live" && live.Status == liveFallback {
@@ -152,7 +159,7 @@ func (live liveCheck) markdown() string {
 		if live.version != "" {
 			version = " (Kubernetes " + plain(live.version) + ")"
 		}
-		return fmt.Sprintf(heading+"Connected to the cluster at %s%s with read-only access. The live diff, capacity and live rollout facts are not part of this release yet.\n", inlineCode(live.host), version)
+		return fmt.Sprintf(heading+"Connected to the cluster at %s%s with read-only access. %s\n", inlineCode(live.host), version, liveScope(live.diffed))
 	case liveFailed:
 		if live.required {
 			return heading + "Failed: " + sanitize(live.Reason, false) + ". `--mode live` requires the cluster, so this run failed.\n"
@@ -165,6 +172,13 @@ func (live liveCheck) markdown() string {
 	default:
 		return heading + "Skipped: offline mode. The live diff, capacity and live rollout facts need cluster access.\n"
 	}
+}
+
+func liveScope(diffed bool) string {
+	if diffed {
+		return "The live diff is part of this report. Capacity and live rollout facts are not part of this release yet."
+	}
+	return "The live diff, capacity and live rollout facts are not part of this release yet."
 }
 
 func writeLiveOutputs(path string, live liveCheck, stderr io.Writer) {

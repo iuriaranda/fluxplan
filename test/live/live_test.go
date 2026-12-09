@@ -119,7 +119,7 @@ func TestLiveFluxInventoryListsTheBase(t *testing.T) {
 		id, _ := entry.(map[string]any)["id"].(string)
 		ids = append(ids, id)
 	}
-	require.ElementsMatch(t, []string{"_fixture__Namespace", "fixture_settings__ConfigMap"}, ids)
+	require.ElementsMatch(t, []string{"_fixture__Namespace", "fixture_settings__ConfigMap", "fixture_web_apps_Deployment"}, ids)
 }
 
 func TestLiveDryRunApplyThroughTheGuard(t *testing.T) {
