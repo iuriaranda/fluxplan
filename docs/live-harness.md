@@ -51,7 +51,10 @@ returns `system:serviceaccount:fluxplan-live:fluxplan-ci`. The admission
 policy lets the test identity create a SelfSubjectReview, because that only
 reports the caller's identity. If a write is unexpectedly accepted, a cleanup
 deletes the `written` ConfigMap through the admin kubeconfig next to the
-reader file.
+reader file. It does so only when that admin kubeconfig names a loopback server
+that is the reader's own server, and it does nothing when no write was
+accepted. A `localhost` server counts as loopback only if every address it
+resolves to is loopback.
 
 ## Run it locally
 
@@ -76,7 +79,12 @@ The work directory is `$TMPDIR/fluxplan-live`, or `LIVE_WORKDIR` if set.
 
 The harness only uses a work directory that it created, which it marks with a
 `.fluxplan-live-harness` file. It refuses a `LIVE_WORKDIR` that already exists
-without that marker, and `down` never deletes such a directory.
+without that marker, and `down` never deletes such a directory. Trailing
+slashes are dropped from `LIVE_WORKDIR` and a symlink is refused, so
+`<symlink>/` is no way around the check. `seed` clears only a marked work
+directory, and `all` checks the work directory and the tool versions before it
+sets up the cleanup that runs `down`, so a refused run never deletes a cluster
+that `LIVE_KEEP=1` kept.
 
 ## In CI
 
