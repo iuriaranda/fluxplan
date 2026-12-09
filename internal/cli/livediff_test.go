@@ -87,6 +87,8 @@ type liveOptions struct {
 	headSecrets []object
 	baseSecrets []object
 	headPath    string
+	// failHead makes the listing of the head's Secrets and CRDs exit with status 3.
+	failHead bool
 }
 
 func liveFlateWith(t *testing.T, opts liveOptions) string {
@@ -141,12 +143,13 @@ case "$1" in
   *) exit 0 ;;
 esac
 if [ "$only" = 1 ]; then
+  if [ "$path" = %[6]s ] && [ %[7]d = 1 ]; then exit 3; fi
   if [ "$path" = %[6]s ]; then cat %[4]s; else cat %[5]s; fi
   exit 0
 fi
 if [ "$json" = 1 ]; then cat %[1]s; else cat %[2]s; fi
 `, shellQuote(list), shellQuote(filepath.Join(dir, "docs.yaml")), shellQuote(filepath.Join(dir, "diff.json")),
-		shellQuote(headSecrets), shellQuote(baseSecrets), shellQuote(opts.headPath))
+		shellQuote(headSecrets), shellQuote(baseSecrets), shellQuote(opts.headPath), map[bool]int{false: 0, true: 1}[opts.failHead])
 	require.NoError(t, os.WriteFile(script, []byte(body), 0o755))
 	return script
 }
@@ -349,6 +352,11 @@ type liveRun struct {
 			DeletedRBAC   int `json:"deletedRbac"`
 			DeletedPolicy int `json:"deletedPolicy"`
 			Unreadable    int `json:"inventoryUnreadable"`
+
+			NoFluxOwner     bool `json:"noFluxOwner"`
+			OptOutUnchecked int  `json:"optOutUnchecked"`
+			HeldBack        []struct{ Kind, Namespace, Name, Reason string }
+			NoInventory     []struct{ Kind, Namespace, Name string }
 
 			HelmHooks                int    `json:"helmHooks"`
 			DeletionsFromInventories bool   `json:"deletionsFromInventories"`
@@ -659,7 +667,7 @@ func TestLiveDeletionsComeFromTheFluxInventories(t *testing.T) {
 		{"deleted", "Secret", "fixture", "old-secret", "live", "Kustomization flux-system/apps"},
 		{"deleted", "Namespace", "", "old-namespace", "live", "Kustomization flux-system/apps"},
 		{"deleted", "ConfigMap", "fixture", "chart-cm", "live", "HelmRelease fixture/chart"},
-		{"created", "Secret", "fixture", "kept", "live", "Kustomization /"},
+		{"created", "Secret", "fixture", "kept", "live", " /"},
 	}, rowsOf(run), "an object in an inventory and in the head is not reported, nor is an owner that the head does not render")
 	require.Equal(t, 1, run.changes.LiveDiff.DeletedRBAC)
 	require.Equal(t, 1, run.changes.LiveDiff.DeletedPolicy)
@@ -720,7 +728,7 @@ func TestLiveDeletionsListADeletedWorkloadInTheRolloutSection(t *testing.T) {
 	require.Zero(t, run.code, run.stderr)
 	require.Contains(t, rowsOf(run), rowKey{"deleted", "Deployment", "fixture", "web", "live", "Kustomization flux-system/apps"})
 	require.Contains(t, run.stdout, "fixture/web")
-	require.Regexp(t, `(?i)deleted`, run.stdout)
+	require.Contains(t, run.stdout, "### Rollout impact\n\n1 deleted\n\n- 🗑️ Deployment `fixture/web` deleted", "a deleted workload counts in the rollout summary")
 	require.NotContains(t, run.stdout, "null", "an object known by identity has no content to show")
 }
 
@@ -798,7 +806,7 @@ func TestLiveDeletionsIgnoreTheBaseComparisonOnceTheInventoriesAreRead(t *testin
 		{"changed", "ConfigMap", "fixture", "moved", "live", "Kustomization flux-system/apps"},
 		{"created", "ConfigMap", "fixture", "stays", "live", "Kustomization flux-system/legacy"},
 		{"deleted", "ConfigMap", "fixture", "gone", "live", "Kustomization flux-system/legacy"},
-		{"created", "Secret", "fixture", "new-secret", "live", "Kustomization /"},
+		{"created", "Secret", "fixture", "new-secret", "live", " /"},
 	}, rowsOf(run), "base rows are not used: ghost is not in an inventory, old-secret is not either, and moved is rendered")
 	require.Contains(t, run.stdout, "Deletions and Secret rows come from the Flux inventories.")
 	require.NotContains(t, run.stdout, "offline comparison")

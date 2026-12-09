@@ -103,8 +103,14 @@ func writeDiffHeader(out *strings.Builder, r report) {
 	} else {
 		fmt.Fprintf(out, "Live diff against the cluster at %s.", inlineCode(r.Live.host))
 		switch {
+		case r.LiveDiff.DeletionsFromInventories && r.LiveDiff.NoInventoryTotal > 0:
+			out.WriteString(" Deletions and Secret rows come from the Flux inventories, except for owners that have no inventory.")
 		case r.LiveDiff.DeletionsFromInventories:
 			out.WriteString(" Deletions and Secret rows come from the Flux inventories.")
+		case r.LiveDiff.NoFluxOwner && r.Base != "":
+			fmt.Fprintf(out, " The head renders no Flux owner, so no inventory was compared. Deletions and Secret rows come from the offline comparison with base %s.", inlineCode(r.Base))
+		case r.LiveDiff.NoFluxOwner:
+			out.WriteString(" The head renders no Flux owner, so no inventory was compared. Deletions are not shown. Pass `--base` (or FLUXPLAN_BASE) to list them from the base comparison.")
 		case r.Base != "":
 			fmt.Fprintf(out, " Deletions and Secret rows come from the offline comparison with base %s, because the Flux inventories could not be read (%s).",
 				inlineCode(r.Base), plain(r.LiveDiff.DeletionsUnavailable))

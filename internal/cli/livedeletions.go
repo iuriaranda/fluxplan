@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os/exec"
 	"strings"
 
 	"github.com/iuriaranda/fluxplan/internal/cluster"
@@ -38,33 +37,15 @@ func groupOf(apiVersion string) string {
 // listHeadIdentities lists the Secrets and CRDs in the head render by identity.
 // Only names and labels are decoded. A Secret's content is never kept.
 func listHeadIdentities(binary, path string, restrictEgress bool, env, supply []string) ([]headObject, error) {
-	cmd := flateCommand(binary, env, restrictEgress, supply, "build", "--only-kinds=Secret,CustomResourceDefinition", "-p", path, "-o", "json")
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, &liveBuildError{"could not start flate"}
-	}
-	if err := cmd.Start(); err != nil {
-		return nil, &liveBuildError{"could not start flate"}
-	}
-	input := &io.LimitedReader{R: stdout, N: liveBuildLimit}
-	objects, readErr := decodeHeadIdentities(input)
-	if input.N == 0 || readErr != nil {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		if input.N == 0 {
-			return nil, &liveBuildError{"flate output exceeded the live diff limit"}
-		}
-		return nil, &liveBuildError{"flate output was not a list of objects"}
-	}
-	_, _ = io.Copy(io.Discard, stdout)
-	if err := cmd.Wait(); err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			return nil, &liveBuildError{fmt.Sprintf("flate exited with status %d", exitErr.ExitCode())}
-		}
-		return nil, &liveBuildError{"could not finish flate"}
-	}
-	return objects, nil
+	return listFromFlate(binary, path, "Secret,CustomResourceDefinition", restrictEgress, env, supply, liveBuildLimit,
+		func(message string) error { return &liveBuildError{message} },
+		func(input io.Reader) ([]headObject, error) {
+			objects, err := decodeHeadIdentities(input)
+			if err != nil {
+				return nil, &liveBuildError{"flate output was not a list of objects"}
+			}
+			return objects, nil
+		})
 }
 
 func decodeHeadIdentities(input io.Reader) ([]headObject, error) {
@@ -100,12 +81,91 @@ func decodeHeadIdentities(input io.Reader) ([]headObject, error) {
 	return objects, nil
 }
 
+// heldBackObject is an object that the head no longer renders and that Flux
+// will not prune. Reason says why, in words that name the owner or the marker.
+type heldBackObject struct {
+	Kind      string `json:"kind"`
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	Reason    string `json:"reason"`
+}
+
+// ownerRef names a Flux owner in the report.
+type ownerRef struct {
+	Kind      string `json:"kind"`
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+}
+
 // inventoryDeletions is what the Flux inventories say about the head.
 type inventoryDeletions struct {
 	rows                []change
 	rbac, policy        int
 	unreadable          int
 	inventoriesCompared int
+	heldBack            []heldBackObject
+	// noInventory lists the owners that record no inventory. Nothing is known
+	// about what they applied.
+	noInventory []owner
+	// optOutUnchecked counts the deleted objects whose prune opt-out was not
+	// looked up: Secrets, which are never read, and objects the cluster would
+	// not return.
+	optOutUnchecked int
+	// fallback holds the owners whose objects no inventory lists. The base
+	// comparison still speaks for them.
+	fallback map[owner]bool
+}
+
+// optOutCheck looks at one object in the cluster for a marker that keeps it
+// from being pruned. checked is false when the object could not be looked at.
+type optOutCheck func(ref cluster.ObjectRef, helm bool) (reason string, checked bool)
+
+type ownerSpec struct {
+	prune   *bool
+	suspend bool
+}
+
+func isFluxOwner(ref cluster.ObjectRef) bool {
+	return ref.Group == "kustomize.toolkit.fluxcd.io" && ref.Kind == "Kustomization" ||
+		ref.Group == "helm.toolkit.fluxcd.io" && ref.Kind == "HelmRelease"
+}
+
+// headSpecs reads prune and suspend from the Kustomizations and HelmReleases
+// that the head renders. After the change merges these are what Flux runs by.
+func headSpecs(rendered []*unstructured.Unstructured) map[owner]ownerSpec {
+	specs := map[owner]ownerSpec{}
+	for _, obj := range rendered {
+		ref := cluster.ObjectRef{Group: groupOf(obj.GetAPIVersion()), Kind: obj.GetKind()}
+		if !isFluxOwner(ref) {
+			continue
+		}
+		var spec ownerSpec
+		if prune, found, err := unstructured.NestedBool(obj.Object, "spec", "prune"); found && err == nil {
+			spec.prune = &prune
+		}
+		spec.suspend, _, _ = unstructured.NestedBool(obj.Object, "spec", "suspend")
+		specs[owner{Kind: obj.GetKind(), Namespace: obj.GetNamespace(), Name: obj.GetName()}] = spec
+	}
+	return specs
+}
+
+// keepReason says why an owner leaves its objects alone, or is empty.
+func keepReason(own owner, spec ownerSpec) string {
+	switch {
+	case spec.suspend:
+		return own.label() + " is suspended"
+	case own.Kind == "Kustomization" && spec.prune != nil && !*spec.prune:
+		return own.label() + " sets prune: false"
+	}
+	return ""
+}
+
+func apiVersionOf(ref cluster.ObjectRef) string {
+	version := cmp.Or(ref.Version, "v1")
+	if ref.Group == "" {
+		return version
+	}
+	return ref.Group + "/" + version
 }
 
 // deletionsFromInventories lists the objects that a Flux Kustomization or
@@ -113,64 +173,131 @@ type inventoryDeletions struct {
 //
 // Only the owners that the head renders are compared. An inventory of a
 // Kustomization that is not in the render belongs to something this checkout
-// does not describe, so its objects are not deletions of this change.
+// does not describe, so its objects are not deletions of this change. The
+// exception is a Kustomization or HelmRelease that a compared inventory lists
+// and the head no longer renders: Flux removes it, and what it applied goes
+// with it, so its own inventory is read too, down the tree.
+//
+// An owner that is suspended, or a Kustomization with prune off, leaves its
+// objects in place, and so does an object that opts out. Those are held back,
+// not deleted. An owner with no recorded inventory says nothing, so it is
+// listed in noInventory and none of its rows are made up.
+//
 // Inventory entries carry identity and no content, so a deleted row has no
 // manifest. A Secret that the head adds and that no inventory lists is a
 // created row, by identity too.
-func deletionsFromInventories(inventories []cluster.Inventory, rendered []*unstructured.Unstructured, head []headObject) inventoryDeletions {
+func deletionsFromInventories(inventories []cluster.Inventory, rendered []*unstructured.Unstructured, head []headObject, optOut optOutCheck) inventoryDeletions {
 	inHead, owners := headIndex(rendered, head)
+	specs := headSpecs(rendered)
 
-	var result inventoryDeletions
+	result := inventoryDeletions{fallback: map[owner]bool{}}
+	byOwner := map[owner]cluster.Inventory{}
 	listed := map[objectKey]bool{}
 	for _, inventory := range inventories {
+		byOwner[owner{Kind: inventory.Kind, Namespace: inventory.Namespace, Name: inventory.Name}] = inventory
 		for _, ref := range inventory.Objects {
 			listed[keyOf(ref.Group, ref.Kind, ref.Namespace, ref.Name)] = true
 		}
 	}
 	seen := map[objectKey]bool{}
-	for _, inventory := range inventories {
-		own := owner{Kind: inventory.Kind, Namespace: inventory.Namespace, Name: inventory.Name}
-		if !owners[own] {
-			continue
-		}
-		result.inventoriesCompared++
-		result.unreadable += inventory.Unreadable
+	visited := map[owner]bool{}
+	silent := map[owner]bool{}
+	missing := func(own owner) {
+		silent[own] = true
+		result.fallback[own] = true
+		result.noInventory = append(result.noInventory, own)
+	}
+
+	var emit func(inventory cluster.Inventory, own owner, hold string)
+	emit = func(inventory cluster.Inventory, own owner, hold string) {
+		helm := own.Kind == "HelmRelease"
 		for _, ref := range inventory.Objects {
 			key := keyOf(ref.Group, ref.Kind, ref.Namespace, ref.Name)
 			if inHead[key] || seen[key] {
 				continue
 			}
 			seen[key] = true
-			switch omittedKind(ref.Group, ref.Kind) {
-			case omitRBAC:
-				result.rbac++
-				continue
-			case omitPolicy:
-				result.policy++
+			if helm && ref.Group == "apiextensions.k8s.io" && ref.Kind == "CustomResourceDefinition" {
+				// Helm applies the crds/ directory once and never prunes it.
 				continue
 			}
-			version := cmp.Or(ref.Version, "v1")
-			apiVersion := version
-			if ref.Group != "" {
-				apiVersion = ref.Group + "/" + version
+			reason := hold
+			if reason == "" {
+				switch omittedKind(ref.Group, ref.Kind) {
+				case omitRBAC:
+					result.rbac++
+					continue
+				case omitPolicy:
+					result.policy++
+					continue
+				}
+				if ref.Group == "" && ref.Kind == "Secret" {
+					result.optOutUnchecked++
+				} else if optOut != nil {
+					var checked bool
+					if reason, checked = optOut(ref, helm); !checked {
+						result.optOutUnchecked++
+					}
+				}
+			}
+			if reason != "" {
+				result.heldBack = append(result.heldBack, heldBackObject{ref.Kind, ref.Namespace, ref.Name, reason})
+				continue
 			}
 			row := change{
-				Source: sourceLive, Action: deleted, APIVersion: apiVersion, Kind: ref.Kind, Namespace: ref.Namespace, Name: ref.Name,
+				Source: sourceLive, Action: deleted, APIVersion: apiVersionOf(ref), Kind: ref.Kind, Namespace: ref.Namespace, Name: ref.Name,
 				Owner: own, WhatChanged: "removed", Edits: []edit{}, identityOnly: true,
 			}
 			if isWorkload(row) {
 				row.workload = &workloadPair{old: map[string]any{}, new: nil}
 			}
 			result.rows = append(result.rows, row)
+			if !isFluxOwner(ref) {
+				continue
+			}
+			child := owner{Kind: ref.Kind, Namespace: ref.Namespace, Name: ref.Name}
+			if visited[child] {
+				continue
+			}
+			visited[child] = true
+			childInventory, found := byOwner[child]
+			switch {
+			case !found:
+				result.fallback[child] = true
+			case !childInventory.Recorded:
+				missing(child)
+			default:
+				result.unreadable += childInventory.Unreadable
+				emit(childInventory, child, keepReason(child, ownerSpec{childInventory.Prune, childInventory.Suspend}))
+			}
 		}
+	}
+
+	for _, inventory := range inventories {
+		own := owner{Kind: inventory.Kind, Namespace: inventory.Namespace, Name: inventory.Name}
+		if !owners[own] || visited[own] {
+			continue
+		}
+		visited[own] = true
+		if !inventory.Recorded {
+			missing(own)
+			continue
+		}
+		result.inventoriesCompared++
+		result.unreadable += inventory.Unreadable
+		spec, ok := specs[own]
+		if !ok {
+			spec = ownerSpec{inventory.Prune, inventory.Suspend}
+		}
+		emit(inventory, own, keepReason(own, spec))
 	}
 	for _, obj := range head {
 		if obj.group != "" || obj.kind != "Secret" || listed[keyOf(obj.group, obj.kind, obj.namespace, obj.name)] {
 			continue
 		}
 		own := secretOwner(obj.labels)
-		if own.Kind == "" {
-			own.Kind = "Kustomization"
+		if silent[own] {
+			continue
 		}
 		result.rows = append(result.rows, change{
 			Source: sourceLive, Action: created, APIVersion: "v1", Kind: "Secret", Namespace: obj.namespace, Name: obj.name,
@@ -192,8 +319,7 @@ func headIndex(rendered []*unstructured.Unstructured, head []headObject) (map[ob
 	for _, obj := range rendered {
 		inHead[keyOf(groupOf(obj.GetAPIVersion()), obj.GetKind(), obj.GetNamespace(), obj.GetName())] = true
 		addOwner(secretOwner(obj.GetLabels()))
-		if group := groupOf(obj.GetAPIVersion()); group == "kustomize.toolkit.fluxcd.io" && obj.GetKind() == "Kustomization" ||
-			group == "helm.toolkit.fluxcd.io" && obj.GetKind() == "HelmRelease" {
+		if isFluxOwner(cluster.ObjectRef{Group: groupOf(obj.GetAPIVersion()), Kind: obj.GetKind()}) {
 			addOwner(owner{Kind: obj.GetKind(), Namespace: obj.GetNamespace(), Name: obj.GetName()})
 		}
 	}
@@ -204,21 +330,68 @@ func headIndex(rendered []*unstructured.Unstructured, head []headObject) (map[ob
 	return inHead, owners
 }
 
+const (
+	// optOutLookupLimit caps the GETs that look for a prune opt-out. A removed
+	// owner can list thousands of objects.
+	optOutLookupLimit = 200
+	// maxListedOwners and maxHeldBack cap the lists in changes.json.
+	maxListedOwners = 100
+	maxHeldBack     = 100
+)
+
+const (
+	pruneMarker  = "kustomize.toolkit.fluxcd.io/prune"
+	policyMarker = "helm.sh/resource-policy"
+)
+
+// optOutLookup reads each deleted object once, as the cluster stores it, and
+// tells whether Flux would leave it alone: a prune marker for a Kustomization,
+// Helm's keep policy for a HelmRelease.
+func optOutLookup(ctx context.Context, api liveAPI) optOutCheck {
+	lookups := 0
+	return func(ref cluster.ObjectRef, helm bool) (string, bool) {
+		if lookups >= optOutLookupLimit {
+			return "", false
+		}
+		lookups++
+		obj := &unstructured.Unstructured{}
+		obj.SetAPIVersion(apiVersionOf(ref))
+		obj.SetKind(ref.Kind)
+		obj.SetNamespace(ref.Namespace)
+		obj.SetName(ref.Name)
+		live, err := api.Get(ctx, obj)
+		if err != nil || live == nil {
+			return "", false
+		}
+		if helm {
+			if strings.EqualFold(live.GetAnnotations()[policyMarker], "keep") {
+				return "the object has " + policyMarker + ": keep", true
+			}
+			return "", true
+		}
+		if live.GetAnnotations()[pruneMarker] == "disabled" || live.GetLabels()[pruneMarker] == "disabled" {
+			return "the object has " + pruneMarker + ": disabled", true
+		}
+		return "", true
+	}
+}
+
 // readDeletions reads the inventories and the head's Secret and CRD identities
 // and merges what they say into r and info. When either cannot be read, the
 // deletions stay with the base comparison, if there is one, and info says why.
-func readDeletions(ctx context.Context, api liveAPI, binary, path string, restrictEgress bool, env, supply []string, rendered []*unstructured.Unstructured, r *report, info *liveDiffReport) bool {
-	unavailable := func(reason string) bool {
+// It returns whether the inventories speak, and the owners whose base rows
+// stay because no inventory lists their objects.
+func readDeletions(ctx context.Context, api liveAPI, binary, path string, restrictEgress bool, env, supply []string, rendered []*unstructured.Unstructured, r *report, info *liveDiffReport) (bool, map[owner]bool) {
+	unavailable := func(reason string) (bool, map[owner]bool) {
 		info.DeletionsUnavailable = reason
 		if r.Status == "ok" {
 			r.Status = "partial"
 		}
-		return false
+		return false, nil
 	}
 	if _, owners := headIndex(rendered, nil); len(owners) == 0 {
-		// The head renders no Flux owner, so no inventory is in scope.
-		info.DeletionsFromInventories = true
-		return true
+		info.NoFluxOwner = true
+		return false, nil
 	}
 	inventories, err := api.Inventories(ctx)
 	if err != nil {
@@ -228,14 +401,21 @@ func readDeletions(ctx context.Context, api liveAPI, binary, path string, restri
 	if err != nil {
 		return unavailable("the head's Secrets and CRDs could not be listed: " + err.Error())
 	}
-	found := deletionsFromInventories(inventories, rendered, head)
+	found := deletionsFromInventories(inventories, rendered, head, optOutLookup(ctx, api))
 	r.Changes = append(r.Changes, found.rows...)
 	info.DeletionsFromInventories = true
 	info.DeletedRBAC, info.DeletedPolicy, info.Unreadable = found.rbac, found.policy, found.unreadable
-	if found.unreadable > 0 && r.Status == "ok" {
+	info.OptOutUnchecked = found.optOutUnchecked
+	info.HeldBackTotal = len(found.heldBack)
+	info.HeldBack = found.heldBack[:min(len(found.heldBack), maxHeldBack)]
+	info.NoInventoryTotal = len(found.noInventory)
+	for _, own := range found.noInventory[:min(len(found.noInventory), maxListedOwners)] {
+		info.NoInventory = append(info.NoInventory, ownerRef{own.Kind, own.Namespace, own.Name})
+	}
+	if (found.unreadable > 0 || len(found.noInventory) > 0) && r.Status == "ok" {
 		r.Status = "partial"
 	}
-	return true
+	return true, found.fallback
 }
 
 func (info liveDiffReport) deletionsMarkdown(out *strings.Builder) {
@@ -250,4 +430,55 @@ func (info liveDiffReport) deletionsMarkdown(out *strings.Builder) {
 		}
 		fmt.Fprintf(out, "⚠️ %d inventory %s could not be read, so a deletion may be missing.\n\n", n, noun)
 	}
+	if n := info.NoInventoryTotal; n > 0 {
+		names := make([]string, 0, len(info.NoInventory))
+		for i, own := range info.NoInventory {
+			if i == maxListedNoInventory {
+				break
+			}
+			names = append(names, inlineCode(owner{Kind: own.Kind, Namespace: own.Namespace, Name: own.Name}.label()))
+		}
+		list := strings.Join(names, ", ")
+		if n > len(names) {
+			list += fmt.Sprintf(" and %d more", n-len(names))
+		}
+		subject, pronoun, verb := "owner", "Its", "has"
+		if n > 1 {
+			subject, pronoun, verb = "owners", "Their", "have"
+		}
+		fmt.Fprintf(out, "⚠️ %d %s %s no inventory: %s. %s deletions ", n, subject, verb, list, pronoun)
+		if info.offlineBase {
+			out.WriteString("come from the offline comparison with the base.")
+		} else {
+			out.WriteString("are not shown.")
+		}
+		out.WriteString(" A HelmRelease records an inventory from Flux 2.8, when it installs, upgrades or rolls back. A Kustomization records one when it reconciles.\n\n")
+	}
+	if n := info.HeldBackTotal; n > 0 {
+		noun := "objects that the head no longer renders stay"
+		if n == 1 {
+			noun = "object that the head no longer renders stays"
+		}
+		fmt.Fprintf(out, "⚠️ Not pruned: %d %s in the cluster:\n\n", n, noun)
+		shown := min(len(info.HeldBack), maxListedHeld)
+		for _, held := range info.HeldBack[:shown] {
+			fmt.Fprintf(out, "- %s %s (%s)\n", plain(held.Kind), inlineCode(resourceName(held.Namespace, held.Name)), plain(held.Reason))
+		}
+		if n > shown {
+			fmt.Fprintf(out, "- and %d more\n", n-shown)
+		}
+		out.WriteByte('\n')
+	}
+	if n := info.OptOutUnchecked; n > 0 {
+		noun := "objects"
+		if n == 1 {
+			noun = "object"
+		}
+		fmt.Fprintf(out, "Prune opt-outs were not checked on %d deleted %s (a Secret is never read, and the cluster may not return an object), so a deleted object may stay in the cluster.\n\n", n, noun)
+	}
 }
+
+const (
+	maxListedNoInventory = 5
+	maxListedHeld        = 10
+)
