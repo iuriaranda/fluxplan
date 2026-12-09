@@ -28,7 +28,12 @@ func renderReport(r report, limits commentLimits) (posted, full string) {
 		for _, row := range r.Changes {
 			counts[row.Action]++
 		}
-		fmt.Fprintf(&out, "**%d created / %d changed / %d deleted**\n\n", counts[created], counts[changed], counts[deleted])
+		if liveWithoutBase(r) {
+			// A count of zero would claim that nothing is deleted.
+			fmt.Fprintf(&out, "**%d created / %d changed / deletions not shown**\n\n", counts[created], counts[changed])
+		} else {
+			fmt.Fprintf(&out, "**%d created / %d changed / %d deleted**\n\n", counts[created], counts[changed], counts[deleted])
+		}
 		if r.LiveDiff != nil {
 			out.WriteString(r.LiveDiff.markdown())
 		}
@@ -44,8 +49,8 @@ func renderReport(r report, limits commentLimits) (posted, full string) {
 			}
 		}
 		if len(r.Changes) == 0 {
-			if r.LiveDiff != nil && r.Base == "" {
-				out.WriteString("No changes. The cluster already matches the rendered objects.\n")
+			if liveWithoutBase(r) {
+				out.WriteString("No created or changed objects. Deletions are not shown, so this is not a statement that nothing will be pruned.\n")
 			} else if r.LiveDiff != nil {
 				out.WriteString("No changes. The cluster already matches the rendered objects, and the base comparison has no deletions or HelmRelease changes.\n")
 			} else {
@@ -95,11 +100,13 @@ func writeDiffHeader(out *strings.Builder, r report) {
 		fmt.Fprintf(out, "Base %s · offline\n\n", inlineCode(r.Base))
 	} else {
 		fmt.Fprintf(out, "Live diff against the cluster at %s.", inlineCode(r.Live.host))
-		switch {
-		case r.Base != "":
-			fmt.Fprintf(out, " Deletions and HelmRelease-owned objects come from the offline comparison with base %s.", inlineCode(r.Base))
-		case r.LiveDiff.HelmRelease > 0:
-			fmt.Fprintf(out, " HelmRelease-owned objects not compared live yet: %d.", r.LiveDiff.HelmRelease)
+		if r.Base != "" {
+			fmt.Fprintf(out, " Deletions, Secret rows and HelmRelease-owned objects come from the offline comparison with base %s.", inlineCode(r.Base))
+		} else {
+			out.WriteString(" Deletions are not shown until live deletions land: pass `--base` (or FLUXPLAN_BASE) to list them from the base comparison.")
+			if r.LiveDiff.HelmRelease > 0 {
+				fmt.Fprintf(out, " HelmRelease-owned objects not compared live yet: %d.", r.LiveDiff.HelmRelease)
+			}
 		}
 		out.WriteString("\n\n")
 	}
@@ -108,12 +115,15 @@ func writeDiffHeader(out *strings.Builder, r report) {
 	} else {
 		out.WriteString("Secrets and CustomResourceDefinitions are not in this diff. ")
 	}
-	if r.LiveDiff == nil || r.Base != "" {
-		out.WriteString("Checksum annotations and Helm chart metadata are omitted.\n\n")
-	} else {
-		out.WriteString("Objects are compared as the cluster would store them.\n\n")
+	out.WriteString("Checksum annotations and Helm chart metadata are omitted.")
+	if r.LiveDiff != nil {
+		out.WriteString(" Live objects are compared as the cluster would store them.")
 	}
+	out.WriteString("\n\n")
 }
+
+// liveWithoutBase is a live diff with nothing to take deletions from.
+func liveWithoutBase(r report) bool { return r.LiveDiff != nil && r.Base == "" }
 
 func actionLabel(a action) string {
 	return map[action]string{created: "🟢", changed: "🟡", deleted: "🔴"}[a] + " " + string(a)

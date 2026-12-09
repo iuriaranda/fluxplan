@@ -34,7 +34,7 @@ Flags override environment variables, which override defaults.
 | Flag | Environment variable | Default |
 | --- | --- | --- |
 | `--path` | `FLUXPLAN_PATH` | Current directory |
-| `--base` | `FLUXPLAN_BASE` | Empty (skip the rendered diff) |
+| `--base` | `FLUXPLAN_BASE` | Empty (skip the rendered diff offline; in live mode, show the live diff without deletions) |
 | `--max-comment-bytes` | `FLUXPLAN_MAX_COMMENT_BYTES` | 60000 (positive integer) |
 | `--report-url` | `FLUXPLAN_REPORT_URL` | Empty (refer to the workflow artifact by filename) |
 | `--full` | `FLUXPLAN_FULL` | False |
@@ -166,11 +166,30 @@ rendered value and does not cause a conflict. Secrets are never sent. Role,
 ClusterRole, RoleBinding and ClusterRoleBinding objects are counted but not
 sent, because a dry run of them needs `escalate` and `bind`. Admission policy
 objects are counted but not sent. HelmRelease-owned objects are not compared
-live yet. With `--base`, deletions and HelmRelease-owned objects still come from
-the offline comparison. An object that cannot be compared, for example because
-the cluster refuses the dry run, is listed with a fixed reason and sets `status`
-to `partial`. The CI identity needs `create` and `patch` for the kinds that it
-compares. The transport guard still allows only reads and dry-run applies.
+live yet.
+
+Objects that Flux does not apply are counted and not compared:
+`kustomize.toolkit.fluxcd.io/ssa: Ignore`, `ssa: IfNotPresent` on an object that
+already exists, and `kustomize.toolkit.fluxcd.io/reconcile: disabled`, each as an
+annotation or a label. An object marked `IfNotPresent` that is missing is still
+a created row.
+
+Without `--base`, the live diff does not show deletions, and the report says so
+instead of counting zero. Live deletions come with the Flux inventory work. With
+`--base`, deletions, Secret rows and HelmRelease-owned objects come from the
+offline comparison. An object that the head moves to another Kustomization is
+not a deletion, so the base comparison's deleted row is dropped when the head
+still renders it. Each row in `changes.json` has a `source` of `live` or `base`.
+
+An object that cannot be compared, for example because the cluster refuses the
+dry run, is listed with a fixed reason and sets `status` to `partial`. The CI
+identity needs `create` and `patch` for the kinds that it compares. The
+transport guard still allows only reads and dry-run applies.
+
+Known gap: when kustomize-controller applies, it also takes over fields that
+`kubectl` and `before-first-apply` own, so it reverts a change made with
+`kubectl edit`. The forced dry run does not do that, so such drift can stay
+hidden in the diff (tracked in iuriaranda/fluxplan#79).
 
 `changes.json` includes `live.status` and `live.reason`. When
 `GITHUB_OUTPUT` is set, fluxplan also appends `live-status` and

@@ -58,30 +58,78 @@ func deployment(replicas int) object {
 // for the Secret and rollout lookups.
 func liveFlate(t *testing.T, objects ...object) string {
 	t.Helper()
+	return liveFlateWith(t, liveOptions{rendered: objects})
+}
+
+// liveOptions is what the fake flate prints. The head and base Secret lists
+// are told apart by the path flate is asked to build.
+type liveOptions struct {
+	rendered    []object
+	base        string // the --base revision, empty for none
+	diff        string // the output of flate diff
+	headSecrets []object
+	baseSecrets []object
+	headPath    string
+}
+
+func liveFlateWith(t *testing.T, opts liveOptions) string {
+	t.Helper()
 	dir := t.TempDir()
-	list, err := json.Marshal(objects)
-	require.NoError(t, err)
+	write := func(name string, value any) string {
+		data, err := json.Marshal(value)
+		require.NoError(t, err)
+		file := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(file, data, 0o600))
+		return file
+	}
+	nonNil := func(objects []object) []object {
+		if objects == nil {
+			return []object{}
+		}
+		return objects
+	}
+	list := write("list.json", opts.rendered)
+	headSecrets := write("head-secrets.json", nonNil(opts.headSecrets))
+	baseSecrets := write("base-secrets.json", nonNil(opts.baseSecrets))
 	var docs bytes.Buffer
-	for _, obj := range objects {
+	for _, obj := range opts.rendered {
 		data, err := yaml.Marshal(obj)
 		require.NoError(t, err)
 		docs.WriteString("---\n")
 		docs.Write(data)
 	}
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "list.json"), list, 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "docs.yaml"), docs.Bytes(), 0o600))
+	diff := opts.diff
+	if diff == "" {
+		diff = "[]"
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "diff.json"), []byte(diff), 0o600))
 	script := filepath.Join(dir, "flate")
 	body := fmt.Sprintf(`#!/bin/sh
-[ "$1" = build ] || exit 0
+path=
+previous=
+only=0
 json=0
 for arg in "$@"; do
+  [ "$previous" = -p ] && path=$arg
+  previous=$arg
   case "$arg" in
-    --only-kinds=*) printf '[]'; exit 0 ;;
+    --only-kinds=*) only=1 ;;
     json) json=1 ;;
   esac
 done
+case "$1" in
+  diff) cat %[3]s; exit 0 ;;
+  build) ;;
+  *) exit 0 ;;
+esac
+if [ "$only" = 1 ]; then
+  if [ "$path" = %[6]s ]; then cat %[4]s; else cat %[5]s; fi
+  exit 0
+fi
 if [ "$json" = 1 ]; then cat %[1]s; else cat %[2]s; fi
-`, shellQuote(filepath.Join(dir, "list.json")), shellQuote(filepath.Join(dir, "docs.yaml")))
+`, shellQuote(list), shellQuote(filepath.Join(dir, "docs.yaml")), shellQuote(filepath.Join(dir, "diff.json")),
+		shellQuote(headSecrets), shellQuote(baseSecrets), shellQuote(opts.headPath))
 	require.NoError(t, os.WriteFile(script, []byte(body), 0o755))
 	return script
 }
@@ -214,6 +262,7 @@ type liveRun struct {
 			Namespace   string `json:"namespace"`
 			Name        string `json:"name"`
 			WhatChanged string `json:"whatChanged"`
+			Source      string `json:"source"`
 			Owner       struct{ Kind, Namespace, Name string }
 		} `json:"changes"`
 		LiveDiff *struct {
@@ -222,6 +271,7 @@ type liveRun struct {
 			OmittedRBAC   int `json:"omittedRbac"`
 			OmittedPolicy int `json:"omittedPolicy"`
 			HelmRelease   int `json:"helmRelease"`
+			NotApplied    int `json:"notApplied"`
 			Failed        []struct{ Kind, Namespace, Name, Reason string }
 		} `json:"liveDiff"`
 	}
@@ -229,10 +279,25 @@ type liveRun struct {
 
 func runLive(t *testing.T, api *fakeAPI, rendered ...object) liveRun {
 	t.Helper()
+	return runLiveWith(t, api, liveOptions{rendered: rendered})
+}
+
+// runLiveWith runs live mode. With a base it builds in a git repository, as
+// the Secret comparison needs one.
+func runLiveWith(t *testing.T, api *fakeAPI, opts liveOptions) liveRun {
+	t.Helper()
 	run := liveRun{api: api, dir: t.TempDir()}
 	config := liveConfig(t, api.server.URL, "")
+	path := t.TempDir()
+	if opts.base != "" {
+		path = fixtureRepo(t)
+	}
+	opts.headPath = path
 	var stdout, stderr bytes.Buffer
-	args := []string{"--mode", "live", "--path", t.TempDir(), "--flate", liveFlate(t, rendered...), "--output-dir", run.dir, "--kubeconfig", config, "--schema-location", schemaMirror}
+	args := []string{"--mode", "live", "--path", path, "--flate", liveFlateWith(t, opts), "--output-dir", run.dir, "--kubeconfig", config, "--schema-location", schemaMirror}
+	if opts.base != "" {
+		args = append(args, "--base", opts.base)
+	}
 	run.code = cli.Run(args, nil, &stdout, &stderr)
 	run.stdout, run.stderr = stdout.String(), stderr.String()
 	require.NoError(t, json.Unmarshal([]byte(readFile(t, filepath.Join(run.dir, "changes.json"))), &run.changes))
@@ -272,7 +337,7 @@ func TestLiveDiffShowsCreatedAndChangedKustomizationObjects(t *testing.T) {
 
 	for _, want := range []string{
 		"Live diff against the cluster at `" + api.server.URL + "`",
-		"**1 created / 2 changed / 0 deleted**",
+		"**1 created / 2 changed / deletions not shown**",
 		"| 🟡 changed | Deployment | `fixture/web` | Kustomization flux-system/apps | spec.replicas |",
 		"| 🟢 created | ConfigMap | `fixture/added` | Kustomization flux-system/apps | added |",
 		"spec.replicas:\n- 3\n+ 1",
@@ -376,7 +441,7 @@ func TestLiveDiffReportsAMatchingClusterAsNoChanges(t *testing.T) {
 	api := newFakeAPI(t, map[string]object{"configmaps/fixture/settings": stored(ldConfigMap("fixture", "settings", "head"), "4")})
 	run := runLive(t, api, owned(apps, ldConfigMap("fixture", "settings", "head")))
 	require.Zero(t, run.code, run.stderr)
-	require.Contains(t, run.stdout, "No changes. The cluster already matches the rendered objects.")
+	require.Contains(t, run.stdout, "No created or changed objects. Deletions are not shown")
 	require.Equal(t, "ok", run.changes.Status)
 }
 
@@ -388,4 +453,106 @@ func TestLiveDiffIsSkippedInOfflineMode(t *testing.T) {
 	require.Zero(t, cli.Run(args, nil, &stdout, &stderr), stdout.String()+stderr.String())
 	require.Empty(t, api.seen())
 	require.NotContains(t, readFile(t, filepath.Join(dir, "changes.json")), "liveDiff")
+}
+
+func TestLiveDiffWithoutABaseSaysDeletionsAreNotShown(t *testing.T) {
+	api := newFakeAPI(t, map[string]object{
+		"configmaps/fixture/settings": stored(ldConfigMap("fixture", "settings", "head"), "4"),
+		"configmaps/fixture/gone":     stored(ldConfigMap("fixture", "gone", "head"), "5"),
+	})
+	run := runLive(t, api, owned(apps, ldConfigMap("fixture", "settings", "head")))
+
+	require.Zero(t, run.code, run.stderr)
+	require.Contains(t, run.stdout, "Deletions are not shown until live deletions land: pass `--base` (or FLUXPLAN_BASE) to list them from the base comparison.")
+	require.NotContains(t, run.stdout, "0 deleted", "a count of zero deletions would claim that nothing is deleted")
+	require.NotContains(t, run.stdout, "No changes. The cluster already matches the rendered objects.")
+	require.Contains(t, run.stdout, "No created or changed objects. Deletions are not shown, so this is not a statement that nothing will be pruned.")
+}
+
+func TestLiveDiffWithABaseListsDeletionsAndSecretRowsFromTheBase(t *testing.T) {
+	api := newFakeAPI(t, map[string]object{
+		"configmaps/fixture/settings": stored(ldConfigMap("fixture", "settings", "base"), "4"),
+		"configmaps/fixture/moved":    stored(ldConfigMap("fixture", "moved", "base"), "5"),
+	})
+	secret := func(name string) object {
+		return object{"apiVersion": "v1", "kind": "Secret", "metadata": object{"name": name, "namespace": "fixture"}}
+	}
+	other := object{"name": "legacy", "namespace": "flux-system"}
+	removed := func(name string, parent object) string {
+		return fmt.Sprintf(`{"status":"removed","apiVersion":"v1","kind":"ConfigMap","namespace":"fixture","name":%q,`+
+			`"parent":{"kind":"Kustomization","namespace":%q,"name":%q},"old":{"data":{"mode":"base"}}}`,
+			name, parent["namespace"], parent["name"])
+	}
+	diff := `[{"changes":[` + removed("gone", other) + `,` + removed("moved", other) + `]}]`
+	run := runLiveWith(t, api, liveOptions{
+		base:        "main",
+		diff:        diff,
+		rendered:    []object{owned(apps, ldConfigMap("fixture", "settings", "head")), owned(apps, ldConfigMap("fixture", "moved", "head"))},
+		headSecrets: []object{secret("new-secret")},
+		baseSecrets: []object{secret("old-secret")},
+	})
+
+	require.Zero(t, run.code, run.stderr)
+	type row struct{ action, kind, name, source, owner string }
+	var rows []row
+	for _, c := range run.changes.Changes {
+		rows = append(rows, row{c.Action, c.Kind, c.Name, c.Source, c.Owner.Name})
+	}
+	require.ElementsMatch(t, []row{
+		{"changed", "ConfigMap", "settings", "live", "apps"},
+		{"changed", "ConfigMap", "moved", "live", "apps"},
+		{"deleted", "ConfigMap", "gone", "base", "legacy"},
+		{"created", "Secret", "new-secret", "base", ""},
+		{"deleted", "Secret", "old-secret", "base", ""},
+	}, rows, "an object that moved to another Kustomization is not deleted")
+	require.Contains(t, run.stdout, "Deletions, Secret rows and HelmRelease-owned objects come from the offline comparison with base `main`.")
+	require.NotContains(t, run.stdout, "Deletions are not shown")
+	require.Contains(t, run.stdout, "| 🔴 deleted | ConfigMap | `fixture/gone` | Kustomization flux-system/legacy | removed |")
+	require.NotContains(t, run.stdout, "deleted | ConfigMap | `fixture/moved`")
+}
+
+func TestLiveDiffKeepsTheNoteAboutOmittedChecksumsAndChartMetadata(t *testing.T) {
+	api := newFakeAPI(t, map[string]object{"configmaps/fixture/settings": stored(ldConfigMap("fixture", "settings", "head"), "4")})
+	run := runLive(t, api, owned(apps, ldConfigMap("fixture", "settings", "head")))
+	require.Contains(t, run.stdout, "Checksum annotations and Helm chart metadata are omitted.")
+}
+
+func TestLiveDiffSkipsWhatFluxDoesNotApply(t *testing.T) {
+	annotated := func(obj object, annotations object) object {
+		obj["metadata"].(object)["annotations"] = annotations
+		return obj
+	}
+	api := newFakeAPI(t, map[string]object{
+		"configmaps/fixture/present":  stored(ldConfigMap("fixture", "present", "base"), "4"),
+		"configmaps/fixture/kept":     stored(ldConfigMap("fixture", "kept", "base"), "5"),
+		"configmaps/fixture/disabled": stored(ldConfigMap("fixture", "disabled", "base"), "6"),
+	})
+	labelled := owned(apps, ldConfigMap("fixture", "labelled", "head"))
+	labelled["metadata"].(object)["labels"].(object)["kustomize.toolkit.fluxcd.io/reconcile"] = "disabled"
+	run := runLive(t, api,
+		owned(apps, annotated(ldConfigMap("fixture", "ignored", "head"), object{"kustomize.toolkit.fluxcd.io/ssa": "Ignore"})),
+		owned(apps, annotated(ldConfigMap("fixture", "present", "head"), object{"kustomize.toolkit.fluxcd.io/ssa": "IfNotPresent"})),
+		owned(apps, annotated(ldConfigMap("fixture", "absent", "head"), object{"kustomize.toolkit.fluxcd.io/ssa": "IfNotPresent"})),
+		owned(apps, annotated(ldConfigMap("fixture", "disabled", "head"), object{"kustomize.toolkit.fluxcd.io/reconcile": "disabled"})),
+		labelled,
+		owned(apps, annotated(ldConfigMap("fixture", "kept", "head"), object{"kustomize.toolkit.fluxcd.io/ssa": "Merge"})),
+	)
+
+	require.Zero(t, run.code, run.stderr)
+	var rows []string
+	for _, c := range run.changes.Changes {
+		rows = append(rows, c.Action+" "+c.Name)
+	}
+	require.ElementsMatch(t, []string{"created absent", "changed kept"}, rows,
+		"IfNotPresent still creates a missing object, and any other value applies as usual")
+	require.Equal(t, 4, run.changes.LiveDiff.NotApplied)
+	require.Equal(t, 2, run.changes.LiveDiff.Compared)
+	for _, request := range run.api.seen() {
+		for _, name := range []string{"ignored", "present", "disabled", "labelled"} {
+			if request.method == "PATCH" {
+				require.NotContains(t, request.path, "/"+name, "an object Flux does not apply must not be dry-run applied")
+			}
+		}
+	}
+	require.Contains(t, run.stdout, "Objects that Flux does not apply, so they are not compared: 4")
 }
