@@ -224,6 +224,11 @@ func lastBytes(output string, limit int) (string, bool) {
 	for start < len(text) && !utf8.RuneStart(text[start]) {
 		start++
 	}
+	// The end of the log is a multibyte character that does not fit, so only the
+	// marker would remain. Report false and let the earlier fallback apply.
+	if start == len(text) {
+		return "", false
+	}
 	if start == 0 {
 		return fence(text, ""), len(fence(text, "")) <= limit
 	}
