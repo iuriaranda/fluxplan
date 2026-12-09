@@ -63,7 +63,10 @@ notices.
 
 Markdown reports strip ANSI escapes and invisible control and format
 characters (bidi, zero-width, soft hyphen, tag characters, line and paragraph
-separators) from pull-request text. Text that could become Markdown, a link,
+separators) and Unicode `Default_Ignorable_Code_Point` characters (variation
+selectors, the combining grapheme joiner, Hangul fillers, unassigned tag code
+points) from pull-request text. A changed value that contained any of them is
+shown with each one written as `\uXXXX`. Text that could become Markdown, a link,
 or a mention is shown as inline code. Collapsible headings use escaped HTML
 text. YAML and renderer logs use fences longer than any backtick run in their
 content.
@@ -179,7 +182,7 @@ reads, lists, watches, and discovery, and allows server-side apply PATCH
 only with the exact content type `application/apply-patch+yaml` and exactly
 one `dryRun=All` query parameter. It blocks other methods and patch types,
 method-override headers, and protocol upgrades such as exec, attach, and
-port forwarding. Any request whose path names core Secrets is blocked, including a server-side dry-run apply, because its response would contain the live Secret data. fluxplan never reads core Secret contents. Callers keep
+port forwarding. The guard also refuses, without trying to interpret them, requests whose decoded path has a `.` or `..` segment (including `%2e` forms) or whose escaped path has an encoded slash (`%2F`), because the guard and the API server could read them differently. Any request whose path names core Secrets is blocked, including a server-side dry-run apply, because its response would contain the live Secret data. fluxplan never reads core Secret contents. Callers keep
 their dry-run-only admission policy and can verify its enforcement out of band.
 
 The live integration tests run against a kind cluster with Flux. See
@@ -258,7 +261,14 @@ That covers `{}`, `{matchLabels: {}}` and `{matchExpressions: []}`. Other
 selectors require live namespace labels and are skipped offline. The report also
 flags suspended Flux owners and reconcile-disabled workloads. A deleted
 workload under a suspended owner, or one marked reconcile-disabled, gets the same
-warning, because Flux does not prune it and it keeps running.
+warning, because Flux does not prune it and it keeps running. Flux also skips
+the prune in two other cases, and a deleted workload then gets a "Not pruned"
+warning that it will keep running after the change merges: the workload has the
+annotation or label `kustomize.toolkit.fluxcd.io/prune: disabled`, or the
+Kustomization that applies it sets `spec.prune: false`. The report checks only
+that Kustomization, which is the parent that flate reports or the one named by
+the Flux labels on the workload. A HelmRelease removes its own objects, so its
+workloads are not checked for `prune: false`.
 
 Each workload gets at most one warning per kind. Readiness and PVC warnings
 list up to three names, and host port warnings list up to five ports, with

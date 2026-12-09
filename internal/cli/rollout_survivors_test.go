@@ -119,6 +119,76 @@ func TestRolloutDeletedWorkloadsCanBeHeldBack(t *testing.T) {
 	})
 }
 
+// Flux does not prune an object that carries prune: disabled, and it does not
+// prune anything for a Kustomization that sets spec.prune to false. A deleted
+// workload then keeps running after the change merges.
+func TestRolloutDeletedWorkloadsThatFluxWillNotPrune(t *testing.T) {
+	old, next := rolloutTemplates("", `"containers":[{"name":"api","readinessProbe":{}}]`)
+	const prefix = "kustomize.toolkit.fluxcd.io/"
+	label := withObjectMetadata(old, `{"labels":{"`+prefix+`prune":"disabled"}}`)
+	annotation := withObjectMetadata(old, `{"annotations":{"`+prefix+`prune":"disabled"}}`)
+	owner := func(prune string) string {
+		return `[{"kind":"Kustomization","metadata":{"name":"apps","namespace":"flux-system"},"spec":{` + prune + `}}]`
+	}
+	const message = "so this workload will keep running after the change merges."
+
+	for name, object := range map[string]string{"label": label, "annotation": annotation} {
+		t.Run("prune disabled by "+name, func(t *testing.T) {
+			got, _ := runRollout(t, rolloutDiff(rolloutRow("Deployment", "gone", "removed", object, "null")), flateResult{stdout: "[]"})
+			workload := got.Rollout.Workloads[0]
+			require.Equal(t, []string{"prune-disabled"}, workload.codes())
+			require.Equal(t, "Not pruned: prune is disabled on this workload, "+message, workload.Warnings[0].Message)
+			require.Equal(t, 1, got.Rollout.Summary["warnings"])
+		})
+	}
+
+	t.Run("owning Kustomization with prune false", func(t *testing.T) {
+		got, _ := runRollout(t, rolloutDiff(rolloutRow("Deployment", "gone", "removed", old, "null")), flateResult{stdout: owner(`"prune":false`)})
+		workload := got.Rollout.Workloads[0]
+		require.Equal(t, []string{"prune-disabled-owner"}, workload.codes())
+		require.Equal(t, "Not pruned: Kustomization `flux-system/apps` sets prune: false, "+message, workload.Warnings[0].Message)
+	})
+
+	t.Run("owner found through the Flux labels", func(t *testing.T) {
+		labelled := withObjectMetadata(old, `{"labels":{"`+prefix+`name":"apps","`+prefix+`namespace":"flux-system"}}`)
+		row := strings.Replace(rolloutRow("Deployment", "gone", "removed", labelled, "null"), `"parent":{"kind":"Kustomization","namespace":"flux-system","name":"apps"}`, `"parent":{"kind":"Kustomization","namespace":"flux-system","name":"other"}`, 1)
+		got, _ := runRollout(t, rolloutDiff(row), flateResult{stdout: owner(`"prune":false`)})
+		require.Equal(t, []string{"prune-disabled-owner"}, got.Rollout.Workloads[0].codes())
+	})
+
+	t.Run("quiet cases", func(t *testing.T) {
+		for name, tc := range map[string]struct{ object, lookup string }{
+			"prune true":             {old, owner(`"prune":true`)},
+			"prune unset":            {old, owner(`"interval":"1m"`)},
+			"prune enabled label":    {withObjectMetadata(old, `{"labels":{"`+prefix+`prune":"enabled"}}`), "[]"},
+			"owner not in the index": {old, "[]"},
+		} {
+			t.Run(name, func(t *testing.T) {
+				got, _ := runRollout(t, rolloutDiff(rolloutRow("Deployment", "gone", "removed", tc.object, "null")), flateResult{stdout: tc.lookup})
+				require.Empty(t, got.Rollout.Workloads[0].Warnings)
+			})
+		}
+	})
+
+	t.Run("a workload that is not deleted is not warned", func(t *testing.T) {
+		changed := withObjectMetadata(next, `{"labels":{"`+prefix+`prune":"disabled"}}`)
+		got, _ := runRollout(t, rolloutDiff(rolloutRow("Deployment", "api", "changed", old, changed)), flateResult{stdout: owner(`"prune":false`)})
+		require.Empty(t, got.Rollout.Workloads[0].Warnings)
+	})
+
+	t.Run("a deleted workload in a HelmRelease is not warned for the Kustomization", func(t *testing.T) {
+		row := strings.Replace(rolloutRow("Deployment", "gone", "removed", old, "null"), `"kind":"Kustomization","namespace":"flux-system","name":"apps"`, `"kind":"HelmRelease","namespace":"flux-system","name":"chart"`, 1)
+		lookup := `[{"kind":"Kustomization","metadata":{"name":"apps","namespace":"flux-system"},"spec":{"prune":false}},{"kind":"HelmRelease","metadata":{"name":"chart","namespace":"flux-system"},"spec":{"prune":false}}]`
+		got, _ := runRollout(t, rolloutDiff(row), flateResult{stdout: lookup})
+		require.Empty(t, got.Rollout.Workloads[0].Warnings)
+		// The Helm labels name a HelmRelease, which is not a Kustomization either.
+		labelled := withObjectMetadata(old, `{"labels":{"helm.toolkit.fluxcd.io/name":"chart","helm.toolkit.fluxcd.io/namespace":"flux-system"}}`)
+		row = strings.Replace(rolloutRow("Deployment", "gone", "removed", labelled, "null"), `"kind":"Kustomization","namespace":"flux-system","name":"apps"`, `"kind":"HelmRelease","namespace":"flux-system","name":"chart"`, 1)
+		got, _ = runRollout(t, rolloutDiff(row), flateResult{stdout: lookup})
+		require.Empty(t, got.Rollout.Workloads[0].Warnings)
+	})
+}
+
 func TestRolloutWarnedWorkloadsSortBeforeQuietOnesThenByName(t *testing.T) {
 	// A count sort would put zeta, with two warnings, before alpha, with one.
 	// The report only splits workloads with warnings from those without.
