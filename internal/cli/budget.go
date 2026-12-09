@@ -170,7 +170,8 @@ func (limits commentLimits) fitFailure(header, output string) (posted, full stri
 // headAndTail fences the first and last lines of output, with a marker for the
 // lines in between. It fits in limit bytes or reports false.
 func headAndTail(output string, limit int) (string, bool) {
-	text := strings.TrimRightFunc(ansiEscape.ReplaceAllString(output, ""), unicode.IsSpace)
+	// Measure the text that fence prints: invalid bytes grow into 3-byte U+FFFD.
+	text := strings.TrimRightFunc(sanitize(output, true), unicode.IsSpace)
 	lines := strings.Split(text, "\n")
 	ticks := backticks(text, 3)
 	room := limit - (2*len(ticks) + 3)
@@ -199,7 +200,8 @@ func headAndTail(output string, limit int) (string, bool) {
 		tail++
 	}
 	omitted := len(lines) - head - tail
-	if omitted <= 0 || head+tail == 0 {
+	// Without a tail the end of the log would be lost, so lastBytes takes over.
+	if omitted <= 0 || tail == 0 {
 		return "", false
 	}
 	kept := append(append(append([]string{}, lines[:head]...), marker(omitted)), lines[len(lines)-tail:]...)
@@ -210,7 +212,8 @@ func headAndTail(output string, limit int) (string, bool) {
 // lastBytes fences the end of output, cut on a character boundary, after a
 // marker for the bytes before it. It fits in limit bytes or reports false.
 func lastBytes(output string, limit int) (string, bool) {
-	text := strings.TrimRightFunc(ansiEscape.ReplaceAllString(output, ""), unicode.IsSpace)
+	// Measure the text that fence prints: invalid bytes grow into 3-byte U+FFFD.
+	text := strings.TrimRightFunc(sanitize(output, true), unicode.IsSpace)
 	ticks := backticks(text, 3)
 	// The marker counts at most len(text) bytes, so its longest form is reserved.
 	room := limit - (2*len(ticks) + 3) - len(fmt.Sprintf("… %d bytes omitted …", len(text))) - 1
