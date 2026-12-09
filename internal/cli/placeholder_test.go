@@ -11,7 +11,7 @@ import (
 
 	"github.com/iuriaranda/fluxplan/internal/cli"
 	"github.com/stretchr/testify/require"
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
 const blockedClusterConfig = "  ⊘  Kustomization  flux-system/components  blocked by flux-system/cluster-config (not found)\n✗ 0 passed · 1 blocked\n"

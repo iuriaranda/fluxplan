@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/yannh/kubeconform/pkg/validator"
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
 const defaultKubernetesVersion = "1.35.0"
