@@ -58,6 +58,7 @@ func selectLive(mode, path, hint string) liveCheck {
 	live := liveProbeReport(client.Probe(ctx), host, hint)
 	if live.Status == liveOK {
 		live.crds = client
+		live.hint = hint
 	}
 	// An explicit --mode live requires the cluster: a missing, unusable or
 	// unreachable kubeconfig fails the run instead of falling back.

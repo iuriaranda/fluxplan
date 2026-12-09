@@ -3,7 +3,6 @@ package cluster
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/url"
 )
@@ -13,10 +12,24 @@ import (
 const crdListPath = "/apis/apiextensions.k8s.io/v1/customresourcedefinitions"
 
 const (
-	crdPageSize  = "100"
-	crdMaxPages  = 50
-	crdPageBytes = 64 << 20
+	crdPageSize = "100"
+	crdMaxPages = 50
 )
+
+// Size caps for the list response: one page, and all pages together.
+var (
+	crdPageBytes  int64 = 64 << 20
+	crdTotalBytes int64 = 128 << 20
+)
+
+// ListError is a failed CRD list. Its text is a fixed reason that never
+// carries the server's reply.
+type ListError struct {
+	Kind   ProbeKind
+	Reason string
+}
+
+func (e *ListError) Error() string { return e.Reason }
 
 // CRDVersion is one served or stored version of a CustomResourceDefinition.
 // Schema is the version's openAPIV3Schema, or nil when it declares none.
@@ -38,6 +51,7 @@ type CRD struct {
 func (c *Client) CustomResourceDefinitions(ctx context.Context) ([]CRD, error) {
 	var crds []CRD
 	token := ""
+	remaining := crdTotalBytes
 	for range crdMaxPages {
 		query := url.Values{"limit": {crdPageSize}}
 		if token != "" {
@@ -45,7 +59,7 @@ func (c *Client) CustomResourceDefinitions(ctx context.Context) ([]CRD, error) {
 		}
 		resp, result := c.get(ctx, crdListPath, query.Encode())
 		if result.Kind != Reachable {
-			return nil, errors.New(result.Reason)
+			return nil, &ListError{Kind: result.Kind, Reason: result.Reason}
 		}
 		var page struct {
 			Metadata struct {
@@ -62,6 +76,7 @@ func (c *Client) CustomResourceDefinitions(ctx context.Context) ([]CRD, error) {
 					} `json:"names"`
 					Versions []struct {
 						Name   string `json:"name"`
+						Served *bool  `json:"served"`
 						Schema struct {
 							OpenAPIV3Schema map[string]any `json:"openAPIV3Schema"`
 						} `json:"schema"`
@@ -69,17 +84,26 @@ func (c *Client) CustomResourceDefinitions(ctx context.Context) ([]CRD, error) {
 				} `json:"spec"`
 			} `json:"items"`
 		}
-		decodeErr := json.NewDecoder(io.LimitReader(resp.Body, crdPageBytes)).Decode(&page)
+		body := &countingReader{r: io.LimitReader(resp.Body, min(crdPageBytes, remaining+1))}
+		decodeErr := json.NewDecoder(body).Decode(&page)
 		_ = resp.Body.Close()
+		remaining -= body.n
+		if remaining < 0 {
+			return nil, &ListError{Kind: Unreachable, Reason: "the CustomResourceDefinition list is too large"}
+		}
 		if decodeErr != nil {
 			if ctx.Err() != nil {
-				return nil, errors.New(connectionFailure(ctx.Err()).Reason)
+				return nil, &ListError{Kind: Unreachable, Reason: connectionFailure(ctx.Err()).Reason}
 			}
-			return nil, errors.New("the CustomResourceDefinition list could not be read")
+			return nil, &ListError{Kind: Unreachable, Reason: "the CustomResourceDefinition list could not be read"}
 		}
 		for _, item := range page.Items {
 			crd := CRD{Name: item.Metadata.Name, Group: item.Spec.Group, Kind: item.Spec.Names.Kind}
 			for _, version := range item.Spec.Versions {
+				// The API server refuses a version it does not serve.
+				if version.Served != nil && !*version.Served {
+					continue
+				}
 				crd.Versions = append(crd.Versions, CRDVersion{Name: version.Name, Schema: version.Schema.OpenAPIV3Schema})
 			}
 			crds = append(crds, crd)
@@ -89,5 +113,16 @@ func (c *Client) CustomResourceDefinitions(ctx context.Context) ([]CRD, error) {
 		}
 		token = page.Metadata.Continue
 	}
-	return nil, errors.New("the CustomResourceDefinition list is too long")
+	return nil, &ListError{Kind: Unreachable, Reason: "the CustomResourceDefinition list is too long"}
+}
+
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
 }

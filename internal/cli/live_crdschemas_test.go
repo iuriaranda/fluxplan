@@ -23,6 +23,8 @@ type crdCluster struct {
 	*httptest.Server
 	mu       sync.Mutex
 	requests []string
+	// namespacesStatus is the probe's answer for the namespace list; 0 means 200.
+	namespacesStatus int
 }
 
 func (c *crdCluster) seen() []string {
@@ -43,6 +45,9 @@ func newCRDCluster(t *testing.T, status int, items ...string) *crdCluster {
 		case r.URL.Path == "/version":
 			_, _ = io.WriteString(w, `{"gitVersion":"v1.30.1"}`)
 		case r.URL.Path == "/api/v1/namespaces":
+			if cluster.namespacesStatus != 0 {
+				w.WriteHeader(cluster.namespacesStatus)
+			}
 			_, _ = io.WriteString(w, "{}")
 		case r.URL.RequestURI() == crdListRequest:
 			w.WriteHeader(status)
@@ -125,13 +130,71 @@ func TestLiveCountsCRDsThatCannotBeConverted(t *testing.T) {
 	require.Contains(t, changes, `"clusterSchemas":{"converted":1,"unconvertible":1,"details":[{"name":"things.example.com","version":"v1","reason":"the schema does not compile"}]}`)
 }
 
-func TestLiveFallsBackToTheCatalogWhenCRDsCannotBeListed(t *testing.T) {
+func TestLiveRefusedCRDListFailsTheLiveStatusWithTheRBACHint(t *testing.T) {
 	cluster := newCRDCluster(t, 403, crdJSON(t, "flux-kustomizations.yaml"))
-	code, comment, stderr, _, changes := runLiveSchemas(t, cluster, "apiVersion: example.org/v1\nkind: Widget\nmetadata: {name: demo}\n"+"---\n"+configMap, nil,
+	output := filepath.Join(t.TempDir(), "step-output")
+	code, comment, stderr, _, changes := runLiveSchemas(t, cluster, "apiVersion: example.org/v1\nkind: Widget\nmetadata: {name: demo}\n"+"---\n"+configMap,
+		[]string{"--rbac-hint", "Ask the platform team for list on customresourcedefinitions"},
+		[]string{"FLUXPLAN_SCHEMA_LOCATIONS=" + schemaMirror, "GITHUB_OUTPUT=" + output})
+	require.Zero(t, code, stderr)
+	require.Contains(t, comment, "✅ 1 resources checked, 0 invalid, 1 skipped (no schema)\nSchemas for custom resources come from the pinned catalog: the cluster's CRDs could not be listed: the cluster refused the live read (HTTP 403).\n")
+	require.Contains(t, comment, "The live sections failed: the cluster refused the live read (HTTP 403). Ask the platform team for list on customresourcedefinitions")
+	require.Contains(t, changes, `"status":"partial"`)
+	require.Contains(t, changes, `"live":{"status":"failed","reason":"the cluster refused the live read (HTTP 403)"}`)
+	require.Contains(t, changes, `"clusterSchemas":{"converted":0,"unconvertible":0,"unavailable":"the cluster refused the live read (HTTP 403)"}`)
+	require.Equal(t, "live-status=failed\nlive-status-reason=the cluster refused the live read (HTTP 403)\n", readFile(t, output))
+}
+
+func TestLiveFailedCRDListThatIsNotARefusalKeepsTheLiveStatus(t *testing.T) {
+	cluster := newCRDCluster(t, 500)
+	code, comment, stderr, _, changes := runLiveSchemas(t, cluster, configMap, []string{"--rbac-hint", "ask the admin"},
 		[]string{"FLUXPLAN_SCHEMA_LOCATIONS=" + schemaMirror})
 	require.Zero(t, code, stderr)
-	require.Contains(t, comment, "✅ 1 resources checked, 0 invalid, 1 skipped (no schema)\nSchemas for custom resources come from the pinned catalog: the cluster's CRDs could not be listed: `the cluster refused the live read (HTTP 403)`.\n")
-	require.Contains(t, changes, `"clusterSchemas":{"converted":0,"unconvertible":0,"unavailable":"the cluster refused the live read (HTTP 403)"}`)
+	require.Contains(t, comment, "the cluster's CRDs could not be listed: the server answered HTTP 500.\n")
+	require.NotContains(t, comment, "ask the admin")
+	require.Contains(t, changes, `"status":"ok"`)
+	require.Contains(t, changes, `"live":{"status":"ok"`)
+}
+
+func TestLiveDoesNotListCRDsAfterAFailedProbe(t *testing.T) {
+	cluster := newCRDCluster(t, 200, crdJSON(t, "cert-manager-certificates.yaml"))
+	cluster.namespacesStatus = 403
+	code, _, stderr, _, _ := runLiveSchemas(t, cluster, configMap, []string{"--mode", "auto"}, []string{"FLUXPLAN_SCHEMA_LOCATIONS=" + schemaMirror})
+	require.Zero(t, code, stderr)
+	require.Equal(t, []string{"GET /version", "GET /api/v1/namespaces?limit=1"}, cluster.seen())
+}
+
+func staleKustomizationCRD() string {
+	return `{"metadata":{"name":"kustomizations.kustomize.toolkit.fluxcd.io"},"spec":{"group":"kustomize.toolkit.fluxcd.io","names":{"kind":"Kustomization"},"versions":[{"name":"v1","served":true,"schema":{"openAPIV3Schema":{"type":"object","properties":{"spec":{"type":"object","properties":{"interval":{"type":"integer"}}}}}}}]}}`
+}
+
+func renderedCRD(t *testing.T, file string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", "crds", file))
+	require.NoError(t, err)
+	return string(data)
+}
+
+func TestLiveRenderedCRDsOverrideTheClusters(t *testing.T) {
+	cluster := newCRDCluster(t, 200, staleKustomizationCRD())
+	build := renderedCRD(t, "flux-kustomizations.yaml") + "---\n" + goodKustomization +
+		"---\n" + renderedCRD(t, "cert-manager-certificates.yaml") + "---\n" + brokenCertificate
+	code, comment, stderr, _, changes := runLiveSchemas(t, cluster, build, nil, []string{"FLUXPLAN_SCHEMA_LOCATIONS=" + schemaMirror})
+	require.Equal(t, 1, code, stderr)
+	// The stale cluster schema wants an integer interval, so only the rendered
+	// CRD accepts "10m". The CRD that is new in the render has a schema too.
+	require.Contains(t, comment, "1 invalid, 2 skipped", comment)
+	require.NotContains(t, comment, "Kustomization `flux-system/apps`")
+	require.Contains(t, comment, "- Certificate `demo/web`: `/spec/duration`: got number, want string")
+	require.Contains(t, comment, "Schemas for custom resources come from the cluster (2 CRD versions, 2 from this change).")
+	require.Contains(t, changes, `"clusterSchemas":{"converted":2,"fromRender":2,"unconvertible":0}`)
+}
+
+func TestLiveStaleClusterCRDRejectsWhenNothingOverridesIt(t *testing.T) {
+	cluster := newCRDCluster(t, 200, staleKustomizationCRD())
+	code, comment, stderr, _, _ := runLiveSchemas(t, cluster, goodKustomization, nil, []string{"FLUXPLAN_SCHEMA_LOCATIONS=" + schemaMirror})
+	require.Equal(t, 1, code, stderr)
+	require.Contains(t, comment, "Kustomization `flux-system/apps`: `/spec/interval`")
 }
 
 func TestLiveKeepsExplicitSchemaLocationsNextToTheCluster(t *testing.T) {

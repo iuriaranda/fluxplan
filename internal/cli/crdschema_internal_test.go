@@ -55,6 +55,42 @@ func TestConvertCRDSchema(t *testing.T) {
 		{"nested schemas are converted",
 			`{"type":"object","properties":{"l":{"type":"array","items":{"type":"string","nullable":true}},"m":{"type":"object","additionalProperties":{"type":"integer","nullable":true}},"o":{"anyOf":[{"type":"string","nullable":true}],"allOf":[{"x-kubernetes-int-or-string":true}],"oneOf":[{"type":"boolean","nullable":true}],"not":{"type":"string","nullable":true}},"b":{"type":"object","additionalProperties":true}}}`,
 			`{` + draft + `,"type":"object","properties":{"b":{"type":"object","additionalProperties":true},"l":{"type":"array","items":{"type":["string","null"]}},"m":{"type":"object","additionalProperties":{"type":["integer","null"]}},"o":{"allOf":[{"anyOf":[{"type":"integer"},{"type":"string"}]}],"anyOf":[{"type":["string","null"]}],"not":{"type":["string","null"]},"oneOf":[{"type":["boolean","null"]}]}}}`},
+		{"nested objects with properties reject unknown fields",
+			`{"type":"object","properties":{"spec":{"type":"object","properties":{"a":{"type":"object","properties":{"b":{"type":"string"}}}}}}}`,
+			`{` + draft + `,"type":"object","properties":{"spec":{"type":"object","additionalProperties":false,"properties":{"a":{"type":"object","additionalProperties":false,"properties":{"b":{"type":"string"}}}}}}}`},
+		{"root metadata stays open even when it lists properties",
+			`{"type":"object","properties":{"metadata":{"type":"object","properties":{"name":{"type":"string","maxLength":63}}},"spec":{"type":"object","properties":{"metadata":{"type":"object","properties":{"x":{"type":"string"}}}}}}}`,
+			`{` + draft + `,"type":"object","properties":{"metadata":{"type":"object","properties":{"name":{"type":"string","maxLength":63}}},"spec":{"type":"object","additionalProperties":false,"properties":{"metadata":{"type":"object","additionalProperties":false,"properties":{"x":{"type":"string"}}}}}}}`},
+		{"the root stays open",
+			`{"type":"object","properties":{"spec":{"type":"string"}}}`,
+			`{` + draft + `,"type":"object","properties":{"spec":{"type":"string"}}}`},
+		{"items and additionalProperties objects are closed",
+			`{"type":"object","properties":{"l":{"type":"array","items":{"type":"object","properties":{"a":{"type":"string"}}}},"m":{"type":"object","additionalProperties":{"type":"object","properties":{"a":{"type":"string"}}}}}}`,
+			`{` + draft + `,"type":"object","properties":{"l":{"type":"array","items":{"type":"object","additionalProperties":false,"properties":{"a":{"type":"string"}}}},"m":{"type":"object","additionalProperties":{"type":"object","additionalProperties":false,"properties":{"a":{"type":"string"}}}}}}`},
+		{"an object that sets additionalProperties is left alone",
+			`{"type":"object","properties":{"a":{"type":"object","additionalProperties":true,"properties":{"b":{"type":"string"}}},"c":{"type":"object","additionalProperties":{"type":"string"},"properties":{"b":{"type":"string"}}}}}`,
+			`{` + draft + `,"type":"object","properties":{"a":{"type":"object","additionalProperties":true,"properties":{"b":{"type":"string"}}},"c":{"type":"object","additionalProperties":{"type":"string"},"properties":{"b":{"type":"string"}}}}}`},
+		{"preserve unknown fields keeps an object open, and false does not",
+			`{"type":"object","properties":{"a":{"type":"object","x-kubernetes-preserve-unknown-fields":true,"properties":{"b":{"type":"string"}}},"c":{"type":"object","x-kubernetes-preserve-unknown-fields":false,"properties":{"b":{"type":"string"}}}}}`,
+			`{` + draft + `,"type":"object","properties":{"a":{"type":"object","properties":{"b":{"type":"string"}}},"c":{"type":"object","additionalProperties":false,"properties":{"b":{"type":"string"}}}}}`},
+		{"an object without properties stays open",
+			`{"type":"object","properties":{"a":{"type":"object"}}}`,
+			`{` + draft + `,"type":"object","properties":{"a":{"type":"object"}}}`},
+		{"combinators are not closed",
+			`{"type":"object","properties":{"a":{"allOf":[{"type":"object","properties":{"b":{"type":"object","properties":{"c":{"type":"string"}}}}}],"anyOf":[{"type":"object","properties":{"b":{"type":"string"}}}],"oneOf":[{"type":"object","properties":{"b":{"type":"string"}}}],"not":{"type":"object","properties":{"b":{"type":"string"}}}}}}`,
+			`{` + draft + `,"type":"object","properties":{"a":{"allOf":[{"type":"object","properties":{"b":{"type":"object","properties":{"c":{"type":"string"}}}}}],"anyOf":[{"type":"object","properties":{"b":{"type":"string"}}}],"oneOf":[{"type":"object","properties":{"b":{"type":"string"}}}],"not":{"type":"object","properties":{"b":{"type":"string"}}}}}}`},
+		{"a property named additionalProperties is a property",
+			`{"type":"object","properties":{"a":{"type":"object","properties":{"additionalProperties":{"type":"string"}}}}}`,
+			`{` + draft + `,"type":"object","properties":{"a":{"type":"object","additionalProperties":false,"properties":{"additionalProperties":{"type":"string"}}}}}`},
+		{"a true exclusive bound becomes the bound itself",
+			`{"type":"object","properties":{"a":{"type":"integer","minimum":0,"exclusiveMinimum":true,"maximum":10,"exclusiveMaximum":true}}}`,
+			`{` + draft + `,"type":"object","properties":{"a":{"type":"integer","exclusiveMinimum":0,"exclusiveMaximum":10}}}`},
+		{"a false exclusive bound is dropped",
+			`{"type":"object","properties":{"a":{"type":"integer","minimum":1,"exclusiveMinimum":false,"maximum":5,"exclusiveMaximum":false}}}`,
+			`{` + draft + `,"type":"object","properties":{"a":{"type":"integer","minimum":1,"maximum":5}}}`},
+		{"an exclusive flag without a bound is dropped",
+			`{"type":"object","properties":{"a":{"type":"integer","exclusiveMinimum":true,"exclusiveMaximum":true}}}`,
+			`{` + draft + `,"type":"object","properties":{"a":{"type":"integer"}}}`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := convertJSON(t, tt.in)
@@ -62,6 +98,31 @@ func TestConvertCRDSchema(t *testing.T) {
 			require.JSONEq(t, tt.want, got)
 		})
 	}
+}
+
+func TestConvertedExclusiveBoundsCompile(t *testing.T) {
+	report := writeCRDSchemas(t.TempDir(), []cluster.CRD{{Name: "w.example.com", Group: "example.com", Kind: "W", Versions: []cluster.CRDVersion{crdVersion("v1",
+		map[string]any{"type": "object", "properties": map[string]any{"n": map[string]any{"type": "integer", "minimum": 0, "exclusiveMinimum": true}}})}}})
+	require.Equal(t, 1, report.Converted)
+	require.Zero(t, report.Unconvertible)
+}
+
+func TestWriteCRDSchemasRefusesExternalReferences(t *testing.T) {
+	// The referenced file is a valid schema, so only a refusal keeps it out.
+	target := filepath.Join(t.TempDir(), "other.json")
+	require.NoError(t, os.WriteFile(target, []byte(`{"type":"string"}`), 0o600))
+	report := writeCRDSchemas(t.TempDir(), []cluster.CRD{{Name: "w.example.com", Group: "example.com", Kind: "W", Versions: []cluster.CRDVersion{crdVersion("v1",
+		map[string]any{"type": "object", "properties": map[string]any{"a": map[string]any{"$ref": "file://" + target}}})}}})
+	require.Zero(t, report.Converted)
+	require.Equal(t, []unconvertibleCRD{{Name: "w.example.com", Version: "v1", Reason: "the schema does not compile"}}, report.Details)
+}
+
+func TestClusterSchemaLocationsDropTheCRDCatalog(t *testing.T) {
+	require.Equal(t, []string{crdSchemaLocation("/d"), kubernetesSchemaLocation()}, clusterSchemaLocations("/d", nil))
+	for _, location := range clusterSchemaLocations("/d", nil) {
+		require.NotContains(t, location, "CRDs-catalog")
+	}
+	require.Equal(t, []string{crdSchemaLocation("/d"), "/mirror"}, clusterSchemaLocations("/d", []string{"/mirror"}))
 }
 
 func TestConvertCRDSchemaDoesNotChangeItsInput(t *testing.T) {
@@ -219,4 +280,22 @@ func TestRealCRDsValidateCustomResources(t *testing.T) {
 			require.Contains(t, paths, tt.wantPath)
 		})
 	}
+}
+
+func TestRealFluxCRDRejectsUnknownFields(t *testing.T) {
+	dir := t.TempDir()
+	report := writeCRDSchemas(dir, []cluster.CRD{loadCRD(t, "flux-kustomizations.yaml")})
+	require.Zero(t, report.Unconvertible)
+	typos := "apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: k, namespace: flux-system}\n" +
+		"spec: {interval: 10m, intervall: 5m, path: ./apps, prune: true, sourceRef: {kind: GitRepository, name: repo, nmae: typo}}\n" //nolint:misspell // a deliberate typo
+	result := validationOptions{version: "1.30", locations: []string{crdSchemaLocation(dir)}}.validate(strings.NewReader(typos))
+	require.Empty(t, result.Reason)
+	require.Equal(t, 1, result.Invalid)
+	var messages []string
+	for _, item := range result.Errors {
+		messages = append(messages, item.Path+": "+item.Message)
+	}
+	joined := strings.Join(messages, "\n")
+	require.Contains(t, joined, "intervall")
+	require.Contains(t, joined, "nmae") //nolint:misspell // a deliberate typo
 }

@@ -103,13 +103,19 @@ When the live probe succeeds (`live-status` is `ok`) and the render has at least
 one document, custom resources are validated against the CRDs of the cluster,
 not against `datreeio/CRDs-catalog`. fluxplan lists
 `GET /apis/apiextensions.k8s.io/v1/customresourcedefinitions` in pages of 100
-through the guarded transport, so the identity needs `get` and `list` on
-`customresourcedefinitions` in `apiextensions.k8s.io`. It converts the
-`openAPIV3Schema` of every CRD version to a draft 7 JSON Schema, writes the
-result to a private temporary directory, and removes it after the run. The
-conversion turns `nullable` into a `null` type and keeps
-`x-kubernetes-int-or-string` as "integer or string". It drops the other
+through the guarded transport, so the identity needs only `list` on
+`customresourcedefinitions` in `apiextensions.k8s.io`. The response is limited
+to 64 MiB per page and 128 MiB in total, and a version with `served: false` is
+left out. fluxplan converts the `openAPIV3Schema` of every CRD version to a
+draft 7 JSON Schema, writes the result to a private temporary directory, and
+removes it after the run. The conversion turns `nullable` into a `null` type,
+keeps `x-kubernetes-int-or-string` as "integer or string", and turns boolean
+`exclusiveMinimum` and `exclusiveMaximum` into numbers. It drops the other
 `x-kubernetes-*` keys, so CEL `x-kubernetes-validations` are not evaluated.
+Like the pinned catalog, it rejects unknown fields: an object below the root
+that has `properties` gets `additionalProperties: false`, unless it sets
+`additionalProperties` or `x-kubernetes-preserve-unknown-fields: true`. The
+root and `metadata` stay open.
 
 The cluster's schemas come first. Without `--schema-location`, the pinned
 `yannh/kubernetes-json-schema` catalog still covers the built-in kinds. With
@@ -117,13 +123,21 @@ The cluster's schemas come first. Without `--schema-location`, the pinned
 that cannot be converted is counted in the report and in
 `validation.clusterSchemas.unconvertible` in `changes.json`, with its CRD name,
 version and a fixed reason (at most 50 are listed). Its kind then falls to the
-next location, or is skipped as "no schema". A CRD that the same change adds has
-no schema until it is installed.
+next location, or is skipped as "no schema".
 
-If the CRDs cannot be listed, for example because the identity lacks `list`,
-validation keeps the pinned catalogs and the report says why
-(`validation.clusterSchemas.unavailable`). Offline mode and the auto-mode
-fallback validate as before.
+The CRDs that the head renders override the cluster's CRDs for the same group
+and kind, and `validation.clusterSchemas.fromRender` counts their versions. So
+a CRD that the change updates is validated against its new schema, and a CRD
+that the change adds has one too. Without such an override, an updated CRD is
+validated against the version that is still on the cluster: a new required field
+or enum value then fails, and a removed one passes, until the CRD is applied.
+
+If the CRDs cannot be listed, validation keeps the pinned catalogs and the
+report says why (`validation.clusterSchemas.unavailable`). A refusal (HTTP 401
+or 403) is a configuration problem, like a refused probe: `live-status` becomes
+`failed`, the report status becomes `partial`, and the live section shows the
+RBAC hint. Other failures leave `live-status` at `ok`. Offline mode and the
+auto-mode fallback validate as before.
 
 fluxplan downloads remote schemas itself and gives kubeconform a local copy.
 A resource whose kind, API group or version is not a plain name is invalid,

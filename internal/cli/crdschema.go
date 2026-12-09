@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/iuriaranda/fluxplan/internal/cluster"
 	"github.com/santhosh-tekuri/jsonschema/v6"
+	"go.yaml.in/yaml/v3"
 )
 
 // A CustomResourceDefinition carries an OpenAPI v3 schema. kubeconform wants a
@@ -47,11 +49,14 @@ type unconvertibleCRD struct {
 // clusterSchemaReport says where the schemas of custom resources came from.
 type clusterSchemaReport struct {
 	Converted     int                `json:"converted"`
+	FromRender    int                `json:"fromRender,omitempty"`
 	Unconvertible int                `json:"unconvertible"`
 	Details       []unconvertibleCRD `json:"details,omitempty"`
 	// Unavailable is the reason the CRDs could not be listed. The pinned
 	// catalog is used instead.
 	Unavailable string `json:"unavailable,omitempty"`
+	// refused is set when the cluster answered 401 or 403 to the list.
+	refused bool
 }
 
 // crdSchemaLocation is the kubeconform location for a directory that
@@ -63,7 +68,7 @@ func crdSchemaLocation(dir string) string {
 // convertCRDSchema turns a structural OpenAPI v3 schema into a draft 7 JSON
 // Schema. It returns a new tree and leaves its input alone.
 func convertCRDSchema(schema map[string]any) (map[string]any, error) {
-	out, err := convertSchemaNode(schema, 0)
+	out, err := convertSchemaNode(schema, 0, true)
 	if err != nil {
 		return nil, err
 	}
@@ -74,7 +79,12 @@ func convertCRDSchema(schema map[string]any) (map[string]any, error) {
 	return out, nil
 }
 
-func convertSchemaNode(node any, depth int) (map[string]any, error) {
+// convertSchemaNode converts one schema. walked is true for the root and for
+// schemas reached from it through properties, items and additionalProperties
+// only. A walked object below the root that has properties and no
+// additionalProperties rejects unknown fields, as the API server does. A
+// schema below allOf, anyOf, oneOf or not is not walked.
+func convertSchemaNode(node any, depth int, walked bool) (map[string]any, error) {
 	schema, ok := node.(map[string]any)
 	if !ok {
 		return nil, errCRDSchemaInvalid
@@ -100,15 +110,23 @@ func convertSchemaNode(node any, depth int) (map[string]any, error) {
 			}
 			converted := make(map[string]any, len(properties))
 			for name, property := range properties {
-				child, err := convertSchemaNode(property, depth+1)
+				// The API server accepts every ObjectMeta field in metadata, even
+				// when the CRD lists only some of them.
+				child, err := convertSchemaNode(property, depth+1, walked && (depth > 0 || name != "metadata"))
 				if err != nil {
 					return nil, err
 				}
 				converted[name] = child
 			}
 			out[key] = converted
-		case "items", "not":
-			child, err := convertSchemaNode(value, depth+1)
+		case "items":
+			child, err := convertSchemaNode(value, depth+1, walked)
+			if err != nil {
+				return nil, err
+			}
+			out[key] = child
+		case "not":
+			child, err := convertSchemaNode(value, depth+1, false)
 			if err != nil {
 				return nil, err
 			}
@@ -118,7 +136,7 @@ func convertSchemaNode(node any, depth int) (map[string]any, error) {
 				out[key] = value
 				break
 			}
-			child, err := convertSchemaNode(value, depth+1)
+			child, err := convertSchemaNode(value, depth+1, walked)
 			if err != nil {
 				return nil, err
 			}
@@ -130,7 +148,7 @@ func convertSchemaNode(node any, depth int) (map[string]any, error) {
 			}
 			converted := make([]any, 0, len(list))
 			for _, entry := range list {
-				child, err := convertSchemaNode(entry, depth+1)
+				child, err := convertSchemaNode(entry, depth+1, false)
 				if err != nil {
 					return nil, err
 				}
@@ -144,6 +162,15 @@ func convertSchemaNode(node any, depth int) (map[string]any, error) {
 			}
 		}
 	}
+	if walked && depth > 0 {
+		_, hasProperties := out["properties"]
+		_, hasAdditional := out["additionalProperties"]
+		if preserve, _ := schema["x-kubernetes-preserve-unknown-fields"].(bool); hasProperties && !hasAdditional && !preserve {
+			out["additionalProperties"] = false
+		}
+	}
+	convertExclusiveBound(out, "minimum", "exclusiveMinimum")
+	convertExclusiveBound(out, "maximum", "exclusiveMaximum")
 	if intOrString {
 		delete(out, "type")
 		if _, ok := out["anyOf"]; !ok {
@@ -156,6 +183,20 @@ func convertSchemaNode(node any, depth int) (map[string]any, error) {
 		out["type"] = []any{kind, "null"}
 	}
 	return out, nil
+}
+
+// convertExclusiveBound turns OpenAPI 3.0's boolean flag into draft 7's number:
+// a true flag moves the bound to the exclusive keyword, a false one is dropped.
+func convertExclusiveBound(out map[string]any, bound, exclusive string) {
+	flag, ok := out[exclusive].(bool)
+	if !ok {
+		return
+	}
+	delete(out, exclusive)
+	if limit, has := out[bound]; flag && has {
+		delete(out, bound)
+		out[exclusive] = limit
+	}
 }
 
 // writeCRDSchemas converts every version of every CRD and writes the schemas
@@ -211,11 +252,20 @@ func compiles(data []byte) bool {
 		return false
 	}
 	compiler := jsonschema.NewCompiler()
+	// An external $ref would read a file or a URL. The API server rejects $ref
+	// in a CRD schema, so none is expected.
+	compiler.UseLoader(refusingLoader{})
 	if err := compiler.AddResource("schema.json", doc); err != nil {
 		return false
 	}
 	_, err = compiler.Compile("schema.json")
 	return err == nil
+}
+
+type refusingLoader struct{}
+
+func (refusingLoader) Load(string) (any, error) {
+	return nil, errors.New("external references are not loaded")
 }
 
 func writeSchemaFile(dir string, crd cluster.CRD, version string, data []byte) error {
@@ -234,17 +284,28 @@ type crdLister interface {
 
 var crdListTimeout = 60 * time.Second
 
+// renderedCRDs lists the CustomResourceDefinitions the head renders. They
+// override the cluster's CRDs for the same group and kind. It returns nothing
+// when flate fails or its output is too large.
+type renderedCRDs func() []cluster.CRD
+
 // clusterSchemaLoader lists the CRDs, converts them into a private temporary
 // directory and returns it. When the cluster cannot be read it returns no
 // directory, so validation keeps the pinned catalog. cleanup is never nil.
-func clusterSchemaLoader(lister crdLister) func() (string, *clusterSchemaReport, func()) {
+func clusterSchemaLoader(lister crdLister, rendered renderedCRDs) func() (string, *clusterSchemaReport, func()) {
 	return func() (string, *clusterSchemaReport, func()) {
 		ctx, cancel := context.WithTimeout(runContext(), crdListTimeout)
 		defer cancel()
 		noop := func() {}
 		crds, err := lister.CustomResourceDefinitions(ctx)
 		if err != nil {
-			return "", &clusterSchemaReport{Unavailable: sanitize(err.Error(), false)}, noop
+			// The reasons are fixed strings from the cluster package.
+			report := &clusterSchemaReport{Unavailable: err.Error()}
+			var listErr *cluster.ListError
+			if errors.As(err, &listErr) && (listErr.Kind == cluster.Unauthorized || listErr.Kind == cluster.Forbidden) {
+				report.refused = true
+			}
+			return "", report, noop
 		}
 		// Tracked, so a signal removes it and a later run sweeps a stale one.
 		sweepBaseCopies(os.TempDir())
@@ -252,7 +313,85 @@ func clusterSchemaLoader(lister crdLister) func() (string, *clusterSchemaReport,
 		if err != nil {
 			return "", &clusterSchemaReport{Unavailable: "a temporary directory could not be created"}, noop
 		}
-		return dir, writeCRDSchemas(dir, crds), func() { removeTrackedTempDir(dir) }
+		var head []cluster.CRD
+		if rendered != nil {
+			head = rendered()
+		}
+		overridden := map[[2]string]bool{}
+		for _, crd := range head {
+			overridden[[2]string{crd.Group, crd.Kind}] = true
+		}
+		kept := crds[:0:0]
+		for _, crd := range crds {
+			if !overridden[[2]string{crd.Group, crd.Kind}] {
+				kept = append(kept, crd)
+			}
+		}
+		report := writeCRDSchemas(dir, kept)
+		fromRender := writeCRDSchemas(dir, head)
+		report.Converted += fromRender.Converted
+		report.FromRender = fromRender.Converted
+		report.Unconvertible += fromRender.Unconvertible
+		report.Details = append(report.Details, fromRender.Details...)
+		report.Details = report.Details[:min(len(report.Details), maxCRDDetails)]
+		return dir, report, func() { removeTrackedTempDir(dir) }
+	}
+}
+
+const maxRenderedCRDBytes = 64 << 20
+
+// renderCRDs reads the head's CRDs with flate. It is lazy: the build runs
+// when validation first needs the cluster's schemas.
+func renderCRDs(binary, path string, restrictEgress bool, env, supply []string) renderedCRDs {
+	return func() []cluster.CRD {
+		cmd := flateCommand(binary, env, restrictEgress, supply, "build", "-p", path, "--only-kinds=CustomResourceDefinition")
+		stdout, err := cmd.StdoutPipe()
+		if err != nil || cmd.Start() != nil {
+			return nil
+		}
+		var crds []cluster.CRD
+		decoder := yaml.NewDecoder(io.LimitReader(stdout, maxRenderedCRDBytes))
+		for {
+			var doc struct {
+				APIVersion string `yaml:"apiVersion"`
+				Kind       string `yaml:"kind"`
+				Metadata   struct {
+					Name string `yaml:"name"`
+				} `yaml:"metadata"`
+				Spec struct {
+					Group string `yaml:"group"`
+					Names struct {
+						Kind string `yaml:"kind"`
+					} `yaml:"names"`
+					Versions []struct {
+						Name   string `yaml:"name"`
+						Served *bool  `yaml:"served"`
+						Schema struct {
+							OpenAPIV3Schema map[string]any `yaml:"openAPIV3Schema"`
+						} `yaml:"schema"`
+					} `yaml:"versions"`
+				} `yaml:"spec"`
+			}
+			if err := decoder.Decode(&doc); err != nil {
+				break
+			}
+			if doc.Kind != "CustomResourceDefinition" || doc.APIVersion != "apiextensions.k8s.io/v1" {
+				continue
+			}
+			crd := cluster.CRD{Name: doc.Metadata.Name, Group: doc.Spec.Group, Kind: doc.Spec.Names.Kind}
+			for _, version := range doc.Spec.Versions {
+				if version.Served != nil && !*version.Served {
+					continue
+				}
+				crd.Versions = append(crd.Versions, cluster.CRDVersion{Name: version.Name, Schema: version.Schema.OpenAPIV3Schema})
+			}
+			crds = append(crds, crd)
+		}
+		_, _ = io.Copy(io.Discard, stdout)
+		if cmd.Wait() != nil {
+			return nil
+		}
+		return crds
 	}
 }
 
@@ -272,13 +411,17 @@ func (report *clusterSchemaReport) summary() string {
 	case report == nil:
 		return ""
 	case report.Unavailable != "":
-		return "Schemas for custom resources come from the pinned catalog: the cluster's CRDs could not be listed: " + plain(report.Unavailable) + ".\n"
+		return "Schemas for custom resources come from the pinned catalog: the cluster's CRDs could not be listed: " + report.Unavailable + ".\n"
 	}
 	versions := "versions"
 	if report.Converted == 1 {
 		versions = "version"
 	}
-	line := fmt.Sprintf("Schemas for custom resources come from the cluster (%d CRD %s)", report.Converted, versions)
+	origin := ""
+	if report.FromRender > 0 {
+		origin = fmt.Sprintf(", %d from this change", report.FromRender)
+	}
+	line := fmt.Sprintf("Schemas for custom resources come from the cluster (%d CRD %s%s)", report.Converted, versions, origin)
 	if report.Unconvertible > 0 {
 		line += fmt.Sprintf("; %d could not be converted", report.Unconvertible)
 	}
