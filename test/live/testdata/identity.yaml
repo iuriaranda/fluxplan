@@ -57,7 +57,7 @@ spec:
       - apiGroups: ["*"]
         apiVersions: ["*"]
         operations: [CREATE, UPDATE, DELETE, CONNECT]
-        resources: ["*", "*/*"]
+        resources: ["*/*"]
   matchConditions:
     - name: fluxplan-ci
       expression: request.userInfo.username == "system:serviceaccount:fluxplan-live:fluxplan-ci"
