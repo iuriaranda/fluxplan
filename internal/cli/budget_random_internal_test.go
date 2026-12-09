@@ -29,6 +29,8 @@ func fixedPartsBytes(r report) int {
 	return len(posted)
 }
 
+// The ranges follow Bosun's randomized check: up to 399 changed rows and
+// budgets up to 20,000 bytes.
 func randomBudgetReport(rng *rand.Rand) report {
 	pieces := []string{"a", "漢", "🌱", "xyz-"}
 	word := func() string { return strings.Repeat(pieces[rng.Intn(len(pieces))], 1+rng.Intn(30)) }
@@ -36,7 +38,7 @@ func randomBudgetReport(rng *rand.Rand) report {
 	if rng.Intn(5) == 0 {
 		r.Base = ""
 	}
-	for i := 0; i < rng.Intn(60); i++ {
+	for i := 0; i < rng.Intn(400); i++ {
 		r.Changes = append(r.Changes, change{Action: []action{created, changed, deleted}[rng.Intn(3)], APIVersion: "apps/v1", Kind: "Deployment", Namespace: "apps", Name: fmt.Sprintf("app-%02d-%s", i, word()), WhatChanged: "added"})
 	}
 	if rng.Intn(4) != 0 {
@@ -74,7 +76,7 @@ func TestRandomBudgetsFitWhenTheFixedPartsFit(t *testing.T) {
 	for i := 0; i < 150; i++ {
 		r := randomBudgetReport(rng)
 		fixed := fixedPartsBytes(r)
-		for b := 200; b <= 12000; b += 150 + rng.Intn(600) {
+		for b := 200; b <= 20000; b += 150 + rng.Intn(900) {
 			posted, _ := renderReport(r, commentLimits{bytes: b})
 			if fixed <= b {
 				checked++
