@@ -100,3 +100,30 @@ for pair in "STUB_KIND_VERSION=v0.30.0 kind" "STUB_FLUX_VERSION=2.9.0 flux"; do
   grep -q "$2" "$d/out" || fail "$2: the error must name the tool"
 done
 pass "a kind or Flux version other than the pin is refused"
+
+# down must not delete a LIVE_WORKDIR that the harness does not own.
+other="$tmp/not-owned"
+mkdir -p "$other"
+echo keep > "$other/user-file"
+ARGS=(down); run "$tmp/unowned" LIVE_WORKDIR="$other"
+d="$tmp/unowned"
+[ "$(cat "$d/code")" != 0 ] || fail "down must refuse a work directory without the harness marker"
+[ -f "$other/user-file" ] || fail "down deleted a directory the harness does not own"
+grep -q "LIVE_WORKDIR" "$d/out" || { cat "$d/out"; fail "the error must name LIVE_WORKDIR"; }
+pass "down refuses to delete a work directory the harness does not own"
+
+# up must refuse a LIVE_WORKDIR that already exists and is not the harness's.
+ARGS=(up); run "$tmp/unowned-up" LIVE_WORKDIR="$other"
+d="$tmp/unowned-up"
+[ "$(cat "$d/code")" != 0 ] || fail "up must refuse an existing work directory without the harness marker"
+! grep -q '^kind create' "$d/calls" || fail "no cluster may be created for an unowned work directory"
+[ -f "$other/user-file" ] || fail "up changed a directory the harness does not own"
+pass "up refuses an existing work directory the harness does not own"
+
+# A work directory created by the harness carries a marker and is deleted.
+owned="$tmp/owned/fluxplan-live"
+ARGS=(all); run "$tmp/ownedrun" LIVE_WORKDIR="$owned"
+d="$tmp/ownedrun"
+[ "$(cat "$d/code")" = 0 ] || { cat "$d/out"; fail "owned: expected exit 0"; }
+[ ! -e "$owned" ] || fail "down must delete the work directory the harness created"
+pass "down deletes a work directory the harness created"

@@ -31,6 +31,16 @@ The tests use `cluster.NewConfig`, so every request goes through fluxplan's
 dry-run-only guard. One test also uses a client without the guard, to show
 that the cluster itself denies a write from the test identity.
 
+`FLUXPLAN_LIVE_KUBECONFIG` must only ever be the harness's reader file. The
+test that sends writes without the guard checks this before any write. It
+refuses to run unless the kubeconfig's current context is `fluxplan-ci`, its
+cluster is `fluxplan-live`, its server is on loopback, and a SelfSubjectReview
+returns `system:serviceaccount:fluxplan-live:fluxplan-ci`. The admission
+policy lets the test identity create a SelfSubjectReview, because that only
+reports the caller's identity. If a write is unexpectedly accepted, a cleanup
+deletes the `written` ConfigMap through the admin kubeconfig next to the
+reader file.
+
 ## Run it locally
 
 You need Docker, git, Go, kubectl, and kind and the Flux CLI at the versions
@@ -51,6 +61,10 @@ bash scripts/live-harness.sh down   # delete the cluster and registry
 ```
 
 The work directory is `$TMPDIR/fluxplan-live`, or `LIVE_WORKDIR` if set.
+
+The harness only uses a work directory that it created, which it marks with a
+`.fluxplan-live-harness` file. It refuses a `LIVE_WORKDIR` that already exists
+without that marker, and `down` never deletes such a directory.
 
 ## In CI
 

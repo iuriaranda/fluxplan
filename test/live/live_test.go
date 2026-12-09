@@ -5,12 +5,14 @@
 package live_test
 
 import (
+	"context"
 	"os"
 	"testing"
 	"time"
 
 	"github.com/iuriaranda/fluxplan/internal/cluster"
 	"github.com/stretchr/testify/require"
+	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -51,12 +53,22 @@ func guarded(t *testing.T) (*kubernetes.Clientset, *rest.Config) {
 
 // unguarded returns a client for the same identity without fluxplan's guard,
 // so a write reaches the cluster and the cluster's own denial can be observed.
+// It refuses to return a client unless the kubeconfig is the harness's reader
+// file: the harness context and cluster, a loopback server, and the test
+// identity according to a SelfSubjectReview.
 func unguarded(t *testing.T) *kubernetes.Clientset {
 	t.Helper()
-	config, err := clientcmd.BuildConfigFromFlags("", readerKubeconfig(t))
+	path := readerKubeconfig(t)
+	raw, err := loadKubeconfig(path)
+	require.NoError(t, err)
+	require.NoError(t, checkKubeconfig(raw), "FLUXPLAN_LIVE_KUBECONFIG must be the harness's reader file")
+	config, err := clientcmd.BuildConfigFromFlags("", path)
 	require.NoError(t, err)
 	client, err := kubernetes.NewForConfig(config)
 	require.NoError(t, err)
+	review, err := client.AuthenticationV1().SelfSubjectReviews().Create(t.Context(), &authenticationv1.SelfSubjectReview{}, metav1.CreateOptions{})
+	require.NoError(t, err)
+	require.NoError(t, checkUsername(review.Status.UserInfo.Username), "FLUXPLAN_LIVE_KUBECONFIG must be the harness's reader file")
 	return client
 }
 
@@ -132,6 +144,24 @@ func TestLiveWriteIsDeniedForTheTestIdentity(t *testing.T) {
 
 	t.Run("denied by the cluster", func(t *testing.T) {
 		raw := unguarded(t)
+		// If a write is unexpectedly accepted, remove what it left behind
+		// through the harness's admin kubeconfig.
+		t.Cleanup(func() {
+			config, err := clientcmd.BuildConfigFromFlags("", adminKubeconfig(t))
+			if err != nil {
+				t.Errorf("cleanup: %v", err)
+				return
+			}
+			admin, err := kubernetes.NewForConfig(config)
+			if err != nil {
+				t.Errorf("cleanup: %v", err)
+				return
+			}
+			err = admin.CoreV1().ConfigMaps(fixtureNamespace).Delete(context.Background(), "written", metav1.DeleteOptions{})
+			if err != nil && !apierrors.IsNotFound(err) {
+				t.Errorf("cleanup written: %v", err)
+			}
+		})
 		_, err := raw.CoreV1().ConfigMaps(fixtureNamespace).Apply(t.Context(), settings("written"), apply)
 		require.True(t, apierrors.IsForbidden(err), "apply: want Forbidden, got %v", err)
 		require.ErrorContains(t, err, policyMessage, "the dry-run-only policy must deny the apply")
