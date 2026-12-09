@@ -29,7 +29,8 @@ func (w *rolloutWorkload) checkHeldBack(o owner, object any, index rolloutIndex)
 // checkPruned warns when Flux skips the prune for a deleted workload. The
 // annotation or label prune: disabled on the object, or spec.prune: false on
 // the Kustomization that applies it, leaves the workload running after the
-// change merges. A suspended owner is reported as held back instead.
+// change merges. A suspended owner is also reported, as held back, so a
+// suspended Kustomization with prune: false gets both warnings.
 func (w *rolloutWorkload) checkPruned(o owner, object any, labels map[string]any, index rolloutIndex) {
 	const prune = "kustomize.toolkit.fluxcd.io/prune"
 	const keepsRunning = "so this workload will keep running after the change merges."
