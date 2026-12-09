@@ -1,6 +1,7 @@
 package cli_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strconv"
@@ -23,8 +24,8 @@ func TestDrainSafetyCapsTheListAndKeepsTheCommentUnderTheLimit(t *testing.T) {
 	for _, tc := range []struct {
 		count, comment, full int
 	}{
-		// The summary table has no cap, so with 700 rows it uses the whole budget
-		// and the drain list shrinks to nothing. The comment still fits.
+		// With 700 rows the summary table is shortened to fit the budget, and
+		// the drain list still gets no room. The comment fits.
 		{700, 0, 200},
 		{250, 20, 200},
 	} {
@@ -38,6 +39,13 @@ func TestDrainSafetyCapsTheListAndKeepsTheCommentUnderTheLimit(t *testing.T) {
 			require.Equal(t, tc.full, strings.Count(drainSection(t, full), "and no PodDisruptionBudget"))
 			require.Contains(t, drainSection(t, full), fmt.Sprintf("and %d more\n", tc.count-tc.full))
 			require.Contains(t, readFile(t, filepath.Join(dir, "changes.json")), fmt.Sprintf(`"omittedMissingPodDisruptionBudget":%d`, tc.count-tc.full))
+			var data struct {
+				Drain struct {
+					Missing []json.RawMessage `json:"missingPodDisruptionBudget"`
+				} `json:"drainSafety"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(readFile(t, filepath.Join(dir, "changes.json"))), &data))
+			require.Len(t, data.Drain.Missing, 200, "changes.json lists at most 200 workloads")
 		})
 	}
 }

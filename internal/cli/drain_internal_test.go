@@ -26,18 +26,23 @@ func TestDrainSkippedLineIsWordedByMode(t *testing.T) {
 	require.NotContains(t, live, "offline mode")
 }
 
-// Validation findings compete with the drain section for the budget. The
-// validation summary must leave room for the drain section.
-func TestDrainBudgetReserveKeepsDrainEntriesBesideValidationFindings(t *testing.T) {
-	r := drainFixtureReport(liveOffline, 3)
-	v := &validationReport{Checked: 40, Invalid: 40}
-	for i := 0; i < 40; i++ {
-		v.Errors = append(v.Errors, validationError{Kind: "Deployment", Namespace: "apps", Name: fmt.Sprintf("app-%d", i), Path: "spec.replicas", Message: strings.Repeat("bad ", 20)})
+// Validation findings are failures, so they get room before the drain section.
+// Bosun's repro: 24 invalid ConfigMaps and 60 changed HA Deployments at a
+// 9000-byte budget must keep validation findings in the comment.
+func TestValidationFindingsGetRoomBeforeDrainSafety(t *testing.T) {
+	r := drainFixtureReport(liveOffline, 60)
+	r.Base = "main"
+	for i := 0; i < 60; i++ {
+		r.Changes = append(r.Changes, change{Action: created, APIVersion: "apps/v1", Kind: "Deployment", Namespace: "apps", Name: fmt.Sprintf("app-%02d", i), WhatChanged: "added"})
+	}
+	v := &validationReport{Checked: 24, Invalid: 24}
+	for i := 0; i < 24; i++ {
+		v.Errors = append(v.Errors, validationError{Kind: "ConfigMap", Namespace: "apps", Name: fmt.Sprintf("cm-%d", i), Path: "data.x", Message: "invalid type"})
 	}
 	r.Validation = v
-	for _, budget := range []int{655, 670, 690, 700} {
+	for _, budget := range []int{9000, 6000, 5000, 4500, 4250, 1800} {
 		posted, _ := renderReport(r, commentLimits{bytes: budget})
-		require.Positive(t, strings.Count(posted, "and no PodDisruptionBudget"), "budget %d", budget)
+		require.Positive(t, strings.Count(posted, "invalid type"), "budget %d", budget)
 	}
 }
 
