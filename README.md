@@ -216,8 +216,8 @@ supply and schema cache directories, and exits with code 130 or 143,
 respectively, without writing reports. A child process that keeps its output
 open is abandoned 5 seconds after the cancel. A child that exits successfully but leaves
 its pipes open, through a process it started, also ends 5 seconds later, with
-`exec.ErrWaitDelay`. A second signal exits at once without waiting for the
-cleanup, after one best-effort removal of the temporary directories.
+`exec.ErrWaitDelay`. A second signal doesn't wait for the first cleanup: it
+makes one best-effort removal of the temporary directories, then exits.
 
 Before creating a temporary directory, fluxplan removes `fluxplan-base-*`,
 `fluxplan-placeholder-*` and `fluxplan-schemas-*` directories whose modification
