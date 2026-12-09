@@ -180,3 +180,18 @@ d="$tmp/pin-all"
 [ "$(cat "$d/code")" != 0 ] || fail "all must refuse a different kind version"
 ! grep -Eq '^(kind (create|delete)|docker rm)' "$d/calls" || { cat "$d/calls"; fail "a refused tool version must not touch the cluster or the registry"; }
 pass "all refuses a tool version other than the pin without running down"
+
+# A final "." or ".." component must not hide a symlinked work directory from
+# the check either: link/. names the target, but link/. is not itself a symlink.
+for suffix in "/." "/./" "/.." "/./."; do
+  for phase in down up seed all; do
+    ARGS=("$phase"); run "$tmp/dot-$phase" LIVE_WORKDIR="$tmp/link-work$suffix"
+    d="$tmp/dot-$phase"
+    [ "$(cat "$d/code")" != 0 ] || fail "$phase must refuse LIVE_WORKDIR=link$suffix"
+    [ -f "$real/user-file" ] || fail "$phase deleted through LIVE_WORKDIR=link$suffix"
+    [ -f "$real/.fluxplan-live-harness" ] || fail "$phase removed the marker through LIVE_WORKDIR=link$suffix"
+    ! grep -Eq '^kind create' "$d/calls" || fail "$phase created a cluster for LIVE_WORKDIR=link$suffix"
+    grep -q "refusing" "$d/out" || { cat "$d/out"; fail "$phase must say it refused LIVE_WORKDIR=link$suffix"; }
+  done
+done
+pass "a work directory ending in . or .. is refused"

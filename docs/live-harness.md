@@ -81,7 +81,8 @@ The harness only uses a work directory that it created, which it marks with a
 `.fluxplan-live-harness` file. It refuses a `LIVE_WORKDIR` that already exists
 without that marker, and `down` never deletes such a directory. Trailing
 slashes are dropped from `LIVE_WORKDIR` and a symlink is refused, so
-`<symlink>/` is no way around the check. `seed` clears only a marked work
+`<symlink>/` is no way around the check. A final `.` or `..` is refused, because
+`<symlink>/.` is not itself a symlink. `seed` clears only a marked work
 directory, and `all` checks the work directory and the tool versions before it
 sets up the cleanup that runs `down`, so a refused run never deletes a cluster
 that `LIVE_KEEP=1` kept.

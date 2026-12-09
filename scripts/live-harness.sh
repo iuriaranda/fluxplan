@@ -30,6 +30,12 @@ work=${LIVE_WORKDIR:-${TMPDIR:-/tmp}/fluxplan-live}
 # A trailing slash makes the shell follow a symlink in a -L test, so drop it.
 # "/" becomes empty, which check_work refuses.
 work=${work%"${work##*[!/]}"}
+# A final "." or ".." names a directory that the -L test does not see through,
+# so link/. would pass as a plain directory. Refuse it rather than resolve it.
+work_unsafe=""
+case "$work" in
+  . | .. | */. | */..) work_unsafe=1 ;;
+esac
 admin="$work/admin.kubeconfig"
 reader="$work/reader.kubeconfig"
 marker=".fluxplan-live-harness"
@@ -38,6 +44,10 @@ summary=""
 # The harness only uses a work directory it created, marked by a file, so
 # down never deletes something else, such as LIVE_WORKDIR=$HOME.
 check_work() {
+  if [ -n "$work_unsafe" ]; then
+    log "refusing work directory $work: it ends in . or .. (set LIVE_WORKDIR to a new directory)"
+    return 1
+  fi
   if [ -z "$work" ]; then
     log "refusing an empty work directory (set LIVE_WORKDIR to a new directory)"
     return 1
@@ -121,7 +131,7 @@ KUBECONFIG
 seed() {
   local repo="$work/fixture" sha address
   # Only the harness's own work directory may be cleared.
-  if [ ! -f "$work/$marker" ] || [ -L "$work" ]; then
+  if [ -n "$work_unsafe" ] || [ ! -f "$work/$marker" ] || [ -L "$work" ]; then
     log "refusing to seed in $work: it was not created by the harness (run the up phase first)"
     return 1
   fi
@@ -159,9 +169,9 @@ run_tests() {
 down() {
   kind delete cluster --name "$cluster" || true
   docker rm -f "$registry" >/dev/null 2>&1 || true
-  if [ -d "$work" ] && [ -f "$work/$marker" ] && [ ! -L "$work" ]; then
+  if [ -z "$work_unsafe" ] && [ -d "$work" ] && [ -f "$work/$marker" ] && [ ! -L "$work" ]; then
     rm -rf -- "$work"
-  elif [ -e "$work" ] || [ -L "$work" ]; then
+  elif [ -n "$work_unsafe" ] || [ -e "$work" ] || [ -L "$work" ]; then
     log "refusing to delete work directory $work: it was not created by the harness (set LIVE_WORKDIR to a new directory)"
     return 1
   fi
