@@ -55,8 +55,35 @@ func TestHelmMethodIsInferredFromHelmControllersManagedFields(t *testing.T) {
 		{"objects helm does not manage are ignored", []*unstructured.Unstructured{liveWith(managed("helm-controller", "Apply")), liveWith(managed("kubectl", "Update"))}, methodServerSide},
 		{"no entries", []*unstructured.Unstructured{liveWith()}, methodUnknown},
 	} {
-		require.Equal(t, tt.want, inferHelmMethod(tt.live), tt.name)
+		require.Equal(t, tt.want, inferHelmMethod(tt.live, "", false), tt.name)
 	}
+}
+
+func TestHelmMethodHonoursTheUpgradeSetting(t *testing.T) {
+	apply := []*unstructured.Unstructured{liveWith(managed("helm-controller", "Apply"))}
+	for _, tt := range []struct {
+		name         string
+		live         []*unstructured.Unstructured
+		setting      string
+		lookupFailed bool
+		want         helmMethod
+	}{
+		{"disabled forces client-side over an apply entry", apply, "disabled", false, methodClientSide},
+		{"enabled keeps server-side", apply, "enabled", false, methodServerSide},
+		{"auto keeps server-side", apply, "auto", false, methodServerSide},
+		{"disabled with nothing live is still new", nil, "disabled", false, methodNew},
+		{"a failed lookup with nothing live is unknown, not new", nil, "", true, methodUnknown},
+		{"a failed lookup next to a live object keeps what the live object says", apply, "", true, methodServerSide},
+	} {
+		require.Equal(t, tt.want, inferHelmMethod(tt.live, tt.setting, tt.lookupFailed), tt.name)
+	}
+}
+
+func TestHelmMethodIgnoresSubresourceEntries(t *testing.T) {
+	status := managed("helm-controller", "Apply")
+	status.Subresource = "status"
+	require.Equal(t, methodClientSide, inferHelmMethod([]*unstructured.Unstructured{liveWith(managed("helm-controller", "Update"), status)}, "", false))
+	require.Equal(t, methodUnknown, inferHelmMethod([]*unstructured.Unstructured{liveWith(status)}, "", false))
 }
 
 func TestOmittedNamesTheKindsThatNeverReachTheCluster(t *testing.T) {

@@ -67,6 +67,9 @@ type liveDiffReport struct {
 	DeletionsFromInventories bool          `json:"deletionsFromInventories"`
 	DeletionsUnavailable     string        `json:"deletionsUnavailable,omitempty"`
 	Failed                   []liveFailure `json:"failed,omitempty"`
+	// HelmHooks counts the Helm hook objects that are not compared. helm-controller
+	// does not apply them: Helm creates them per event and usually deletes them.
+	HelmHooks int `json:"helmHooks,omitempty"`
 }
 
 // helmMethod is how helm-controller applies a release.
@@ -87,6 +90,10 @@ type liveRelease struct {
 	Name        string     `json:"name"`
 	Method      helmMethod `json:"method"`
 	Approximate bool       `json:"approximate"`
+
+	// changed counts the release's rows, so the warning covers only a release
+	// that shows something.
+	changed int
 }
 
 // inferHelmMethod reads how helm-controller applied a release from the
@@ -96,8 +103,17 @@ type liveRelease struct {
 // entry left next to an Apply entry is from before a release moved to
 // server-side apply, so Apply wins within an object. One object that
 // helm-controller only updated makes the release client-side.
-func inferHelmMethod(live []*unstructured.Unstructured) helmMethod {
+//
+// serverSideApply is the rendered HelmRelease's spec.upgrade.serverSideApply.
+// helm-controller reads the last release's method only for auto, and applies
+// client-side when it is disabled. lookupFailed is set when reading one of the
+// release's objects failed for a reason other than not found: with nothing
+// else live that says nothing about the release, so it is not new.
+func inferHelmMethod(live []*unstructured.Unstructured, serverSideApply string, lookupFailed bool) helmMethod {
 	if len(live) == 0 {
+		if lookupFailed {
+			return methodUnknown
+		}
 		return methodNew
 	}
 	managed, serverSide := 0, 0
@@ -122,6 +138,8 @@ func inferHelmMethod(live []*unstructured.Unstructured) helmMethod {
 		}
 	}
 	switch {
+	case serverSideApply == "disabled":
+		return methodClientSide
 	case managed == 0:
 		return methodUnknown
 	case serverSide == managed:
@@ -279,9 +297,14 @@ func liveChanges(ctx context.Context, api liveAPI, rendered []*unstructured.Unst
 	var info liveDiffReport
 	var jobs []*liveJob
 	for _, obj := range rendered {
-		switch omitted(obj.GetAPIVersion(), obj.GetKind()) {
-		case omitSecret:
+		if omitted(obj.GetAPIVersion(), obj.GetKind()) == omitSecret {
 			continue
+		}
+		if _, hook := obj.GetAnnotations()["helm.sh/hook"]; hook {
+			info.HelmHooks++
+			continue
+		}
+		switch omitted(obj.GetAPIVersion(), obj.GetKind()) {
 		case omitRBAC:
 			info.OmittedRBAC++
 			continue
@@ -307,6 +330,14 @@ func liveChanges(ctx context.Context, api liveAPI, rendered []*unstructured.Unst
 
 	type releaseKey struct{ namespace, name string }
 	existing := map[releaseKey][]*unstructured.Unstructured{}
+	lookupFailed := map[releaseKey]bool{}
+	upgradeSSA := map[releaseKey]string{}
+	for _, obj := range rendered {
+		if obj.GetKind() == "HelmRelease" && strings.HasPrefix(obj.GetAPIVersion(), "helm.toolkit.fluxcd.io/") {
+			setting, _, _ := unstructured.NestedString(obj.Object, "spec", "upgrade", "serverSideApply")
+			upgradeSSA[releaseKey{obj.GetNamespace(), obj.GetName()}] = setting
+		}
+	}
 	var order []releaseKey
 	for _, job := range jobs {
 		if job.owner.Kind != "HelmRelease" {
@@ -319,11 +350,13 @@ func liveChanges(ctx context.Context, api liveAPI, rendered []*unstructured.Unst
 		}
 		if job.getErr == nil {
 			existing[key] = append(existing[key], job.current)
+		} else if !cluster.IsNotFound(job.getErr) {
+			lookupFailed[key] = true
 		}
 	}
 	approximate := map[releaseKey]bool{}
 	for _, key := range order {
-		method := inferHelmMethod(existing[key])
+		method := inferHelmMethod(existing[key], upgradeSSA[key], lookupFailed[key])
 		approximate[key] = method == methodClientSide || method == methodUnknown
 		info.Releases = append(info.Releases, liveRelease{Namespace: key.namespace, Name: key.name, Method: method, Approximate: approximate[key]})
 	}
@@ -342,6 +375,7 @@ func liveChanges(ctx context.Context, api liveAPI, rendered []*unstructured.Unst
 
 	var rows, rolloutOnly []change
 	var skipped int
+	rowsOf := map[releaseKey]int{}
 	for _, outcome := range outcomes {
 		if outcome.notApplied {
 			skipped++
@@ -353,12 +387,18 @@ func liveChanges(ctx context.Context, api liveAPI, rendered []*unstructured.Unst
 			info.Failed = append(info.Failed, *outcome.failure)
 		case outcome.row != nil:
 			rows = append(rows, *outcome.row)
+			if outcome.row.Owner.Kind == "HelmRelease" {
+				rowsOf[releaseKey{outcome.row.Owner.Namespace, outcome.row.Owner.Name}]++
+			}
 		case outcome.rolloutOnly != nil:
 			info.Unchanged++
 			rolloutOnly = append(rolloutOnly, *outcome.rolloutOnly)
 		default:
 			info.Unchanged++
 		}
+	}
+	for i := range info.Releases {
+		info.Releases[i].changed = rowsOf[releaseKey{info.Releases[i].Namespace, info.Releases[i].Name}]
 	}
 	info.Compared = len(jobs) - skipped
 	slices.SortFunc(info.Failed, func(a, b liveFailure) int {
@@ -390,6 +430,9 @@ func compareLive(ctx context.Context, api liveAPI, job *liveJob) liveOutcome {
 	}
 	if err == nil && job.owner.Kind != "HelmRelease" && fluxMarkers(job.obj).ssa == "IfNotPresent" {
 		return liveOutcome{notApplied: true}
+	}
+	if err == nil && job.owner.Kind == "HelmRelease" {
+		carryHelmMetadata(apply, current)
 	}
 	result, applyErr := api.DryRunApply(ctx, apply, job.manager())
 	if cluster.IsNotFound(err) {
@@ -427,6 +470,39 @@ func compareLive(ctx context.Context, api liveAPI, job *liveJob) liveOutcome {
 	}
 	row.WhatChanged = hint(row.Edits)
 	return liveOutcome{row: &row}
+}
+
+// carryHelmMetadata copies the metadata Helm puts on every object it applies,
+// from the live object into the dry-run object. flate's render has none of it,
+// since it is not in the release manifest, and with server-side apply
+// helm-controller owns it, so a dry run without it would drop it and show a
+// false removal on every object.
+func carryHelmMetadata(apply, current *unstructured.Unstructured) {
+	annotations, labels := apply.GetAnnotations(), apply.GetLabels()
+	for _, key := range []string{"meta.helm.sh/release-name", "meta.helm.sh/release-namespace"} {
+		if value, ok := current.GetAnnotations()[key]; ok {
+			if _, set := annotations[key]; !set {
+				if annotations == nil {
+					annotations = map[string]string{}
+				}
+				annotations[key] = value
+			}
+		}
+	}
+	if value, ok := current.GetLabels()["app.kubernetes.io/managed-by"]; ok {
+		if _, set := labels["app.kubernetes.io/managed-by"]; !set {
+			if labels == nil {
+				labels = map[string]string{}
+			}
+			labels["app.kubernetes.io/managed-by"] = value
+		}
+	}
+	if annotations != nil {
+		apply.SetAnnotations(annotations)
+	}
+	if labels != nil {
+		apply.SetLabels(labels)
+	}
 }
 
 // keepOfflineRows drops the offline rows that the live diff replaces. The
@@ -490,16 +566,9 @@ func applyLiveDiff(api liveAPI, binary, path string, restrictEgress bool, env, s
 func (info liveDiffReport) markdown() string {
 	var out strings.Builder
 	info.deletionsMarkdown(&out)
-	for _, release := range info.Releases {
-		if !release.Approximate {
-			continue
-		}
-		why := "it applies client-side"
-		if release.Method == methodUnknown {
-			why = "its apply method could not be determined"
-		}
-		fmt.Fprintf(&out, "⚠️ HelmRelease %s cannot be compared exactly: %s, so a field that the chart removed can still be live and show as unchanged. Its rows are marked (approximate).\n\n",
-			inlineCode(resourceName(release.Namespace, release.Name)), why)
+	out.WriteString(approximateWarning(info.Releases))
+	if info.HelmHooks > 0 {
+		fmt.Fprintf(&out, "Helm hooks not compared: %d (helm-controller does not apply them, and Helm usually deletes them after they run).\n\n", info.HelmHooks)
 	}
 	if info.OmittedRBAC > 0 || info.OmittedPolicy > 0 {
 		fmt.Fprintf(&out, "RBAC objects omitted: %d (a server-side dry run of those kinds needs escalate and bind). Admission policy objects omitted: %d.\n\n",
@@ -544,4 +613,41 @@ func fluxMarkers(obj *unstructured.Unstructured) fluxMarker {
 		ssa:               value("kustomize.toolkit.fluxcd.io/ssa"),
 		reconcileDisabled: value("kustomize.toolkit.fluxcd.io/reconcile") == "disabled",
 	}
+}
+
+const maxApproximateNames = 5
+
+// approximateWarning is one warning for the approximate releases that show
+// rows. Listing every release would grow with the cluster.
+func approximateWarning(releases []liveRelease) string {
+	var shown []liveRelease
+	for _, release := range releases {
+		if release.Approximate && release.changed > 0 {
+			shown = append(shown, release)
+		}
+	}
+	const effect = "so a field that the chart removed can still be live and show as unchanged. Their rows are marked (approximate).\n\n"
+	switch len(shown) {
+	case 0:
+		return ""
+	case 1:
+		why := "it applies client-side"
+		if shown[0].Method == methodUnknown {
+			why = "its apply method could not be determined"
+		}
+		return fmt.Sprintf("⚠️ HelmRelease %s cannot be compared exactly: %s, so a field that the chart removed can still be live and show as unchanged. Its rows are marked (approximate).\n\n",
+			inlineCode(resourceName(shown[0].Namespace, shown[0].Name)), why)
+	}
+	var names []string
+	for _, release := range shown[:min(len(shown), maxApproximateNames)] {
+		names = append(names, inlineCode(resourceName(release.Namespace, release.Name)))
+	}
+	list := strings.Join(names, ", ")
+	if len(shown) > maxApproximateNames {
+		list += fmt.Sprintf(" and %d more", len(shown)-maxApproximateNames)
+	} else {
+		head, last := strings.Join(names[:len(names)-1], ", "), names[len(names)-1]
+		list = head + " and " + last
+	}
+	return fmt.Sprintf("⚠️ HelmReleases %s cannot be compared exactly: they apply client-side or their apply method could not be determined, "+effect, list)
 }
