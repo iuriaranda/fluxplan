@@ -74,11 +74,11 @@ func renderReport(r report, limits commentLimits) (posted, full string) {
 	}
 	// Validation findings are failures, so they take their room first. The
 	// shortest rollout section stays reserved for the rollout counts.
-	validation, commentFindings, fullFindings := renderValidation(r.Validation, limits.bytes-len(summary)-len(live)-len(renderRollout(r, 0))-len(renderDrain(r)))
+	validation, commentFindings, fullFindings := renderValidation(r.Validation, limits.bytes-len(summary)-len(live)-len(renderRollout(r, 0))-len(renderDrain(r, 0)))
 	prefix, suffix := summary[:validationAt]+validation, summary[validationAt:]
-	room := limits.bytes - len(prefix) - len(commentFindings) - len(suffix) - len(live) - len(renderDrain(r))
-	postedSummary := prefix + commentFindings + suffix + fitRollout(r, room) + renderDrain(r) + live
-	fullSummary := prefix + fullFindings + suffix + renderRollout(r, rolloutFullLimit) + renderDrain(r) + live
+	room := limits.bytes - len(prefix) - len(commentFindings) - len(suffix) - len(live) - len(renderDrain(r, drainCommentLimit))
+	postedSummary := prefix + commentFindings + suffix + fitRollout(r, room) + fitDrain(r, limits.bytes-len(prefix)-len(commentFindings)-len(suffix)-len(live)-len(fitRollout(r, room))) + live
+	fullSummary := prefix + fullFindings + suffix + renderRollout(r, rolloutFullLimit) + renderDrain(r, drainFullLimit) + live
 	return limits.fitReport(postedSummary, fullSummary, details)
 }
 

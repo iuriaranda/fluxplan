@@ -311,9 +311,17 @@ they get their own "Drain safety" note, separate from rollout impact.
 - A DaemonSet has no replica count offline, so it is not listed.
 - A deleted workload is not listed.
 - Whether a PodDisruptionBudget allows no disruptions (`disruptionsAllowed: 0`)
-  needs live status. Offline mode says that this check is skipped.
+  needs live status. Every Drain safety section says so, also when the lookup
+  failed. When the report is offline, the line says the check is skipped in
+  offline mode. When the live check connected to the cluster, the line says the
+  check is not checked yet.
 - If the lookup fails, the note says that PodDisruptionBudgets could not be
-  read, and lists nothing.
+  read, and lists nothing. If no rollout check needed the lookup, the run
+  stays `ok` instead of becoming `partial`.
+- The posted comment lists up to 20 workloads and the full report and
+  `changes.json` up to 200, followed by an "and N more" line.
+  `omittedMissingPodDisruptionBudget` in `changes.json` counts the entries
+  past 200.
 - Drain safety warnings do not fail the run.
 
 `changes.json` has a `drainSafety` object with `missingPodDisruptionBudget`.
