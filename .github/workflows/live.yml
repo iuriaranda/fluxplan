@@ -1,0 +1,37 @@
+name: Live integration
+
+# Not a required check: main's required checks are test and flate-escape.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  kind:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - id: pins
+        run: bash scripts/live-harness.sh pins >> "$GITHUB_OUTPUT"
+      - name: Install kind
+        env:
+          KIND_VERSION: ${{ steps.pins.outputs.kind-version }}
+        run: go install "sigs.k8s.io/kind@${KIND_VERSION}"
+      - uses: fluxcd/flux2/action@23dcfe98fe672acdf44ecd9c60cbac41b57f5de8 # v2.10.1
+        with:
+          version: ${{ steps.pins.outputs.flux-version }}
+      - run: bash scripts/live-harness.sh all

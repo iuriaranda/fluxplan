@@ -175,7 +175,7 @@ the whole warning. The full report retains the complete render result.
 On HTTP 401 or 403, the live checks section reports the refusal and appends
 the optional RBAC hint. The hint is flattened to one line and
 limited to 500 UTF-8 bytes. A refusal changes an otherwise successful report
-to `partial`. A refusal (401 or 403) or an `auto`-mode fallback leaves the exit code governed by the render and validation results. An explicit `--mode live` that cannot use or reach the cluster fails the run: exit code `1`, `live-status=failed`, `status` `failed` in `changes.json`, and a fixed `❌ **The live check failed:** …` banner first in both Markdown reports. Callers should fail their job when `live-status` is `fallback` or `failed`. The homelab workflow fails its job when `live-status=fallback`, and it should also fail on `live-status=failed`. kubeboat runs with `--mode offline`.
+to `partial`. A refusal (401 or 403) or an `auto`-mode fallback leaves the exit code governed by the render and validation results. An explicit `--mode live` that cannot use or reach the cluster fails the run: exit code `1`, `live-status=failed`, `status` `failed` in `changes.json`, and a fixed `❌ **The live check failed:** …` banner first in both Markdown reports. Callers should fail their job when `live-status` is `fallback` or `failed`. kubeboat runs with `--mode offline`.
 
 Every cluster request goes through a guarded transport. It allows GET for
 reads, lists, watches, and discovery, and allows server-side apply PATCH
@@ -184,6 +184,10 @@ one `dryRun=All` query parameter. It blocks other methods and patch types,
 method-override headers, and protocol upgrades such as exec, attach, and
 port forwarding. The guard also refuses, without trying to interpret them, requests whose decoded path has a `.` or `..` segment (including `%2e` forms) or whose escaped path has an encoded slash (`%2F`), because the guard and the API server could read them differently. Any request whose path names core Secrets is blocked, including a server-side dry-run apply, because its response would contain the live Secret data. fluxplan never reads core Secret contents. Callers keep
 their dry-run-only admission policy and can verify its enforcement out of band.
+
+The live integration tests run against a kind cluster with Flux. See
+[docs/live-harness.md](docs/live-harness.md) to run them locally or add a
+live fixture.
 
 ## Secrets
 
