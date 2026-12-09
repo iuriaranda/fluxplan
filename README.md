@@ -244,8 +244,8 @@ supply and schema cache directories, and exits with code 130 or 143,
 respectively, without writing reports. A child process that keeps its output
 open is abandoned 5 seconds after the cancel. A child that exits successfully but leaves
 its pipes open, through a process it started, also ends 5 seconds later, with
-`exec.ErrWaitDelay`. A second signal exits at once without waiting for the
-cleanup, after one best-effort removal of the temporary directories.
+`exec.ErrWaitDelay`. A second signal doesn't wait for the first cleanup: it
+makes one best-effort removal of the temporary directories, then exits.
 
 Before creating a temporary directory, fluxplan removes `fluxplan-base-*`,
 `fluxplan-placeholder-*` and `fluxplan-schemas-*` directories whose modification
@@ -325,6 +325,26 @@ and lists no entries, so the rollout section adds only a few hundred bytes. The
 table itself is never shortened, so a very large diff can still exceed the
 budget. The full report and JSON list up to 200 workloads. Summary counts cover
 all findings.
+
+## Drain safety
+
+PodDisruptionBudgets do not gate rollouts. They matter for node drains, so
+they get their own "Drain safety" note, separate from rollout impact.
+
+- The note lists each changed or new Deployment or StatefulSet with more than
+  one replica that no PodDisruptionBudget selects. It reads the
+  PodDisruptionBudgets from the same flate lookup that the rollout checks use.
+  A PodDisruptionBudget in another namespace does not count. A null selector
+  selects no pods, and an empty selector selects every pod in the namespace.
+- A DaemonSet has no replica count offline, so it is not listed.
+- A deleted workload is not listed.
+- Whether a PodDisruptionBudget allows no disruptions (`disruptionsAllowed: 0`)
+  needs live status. Offline mode says that this check is skipped.
+- If the lookup fails, the note says that PodDisruptionBudgets could not be
+  read, and lists nothing.
+- Drain safety warnings do not fail the run.
+
+`changes.json` has a `drainSafety` object with `missingPodDisruptionBudget`.
 
 ## Placeholder inputs
 
