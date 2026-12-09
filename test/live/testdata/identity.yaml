@@ -58,6 +58,12 @@ spec:
         apiVersions: ["*"]
         operations: [CREATE, UPDATE, DELETE, CONNECT]
         resources: ["*/*"]
+    # A SelfSubjectReview only reports the caller's identity.
+    excludeResourceRules:
+      - apiGroups: [authentication.k8s.io]
+        apiVersions: ["*"]
+        operations: [CREATE]
+        resources: [selfsubjectreviews]
   matchConditions:
     - name: fluxplan-ci
       expression: request.userInfo.username == "system:serviceaccount:fluxplan-live:fluxplan-ci"

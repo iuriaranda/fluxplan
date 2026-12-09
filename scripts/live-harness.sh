@@ -29,7 +29,26 @@ testdata="$root/test/live/testdata"
 work=${LIVE_WORKDIR:-${TMPDIR:-/tmp}/fluxplan-live}
 admin="$work/admin.kubeconfig"
 reader="$work/reader.kubeconfig"
+marker=".fluxplan-live-harness"
 summary=""
+
+# The harness only uses a work directory it created, marked by a file, so
+# down never deletes something else, such as LIVE_WORKDIR=$HOME.
+check_work() {
+  if [ -e "$work" ] || [ -L "$work" ]; then
+    if [ ! -f "$work/$marker" ] || [ -L "$work" ]; then
+      log "refusing work directory $work: it exists and was not created by the harness (set LIVE_WORKDIR to a new directory)"
+      return 1
+    fi
+  fi
+}
+
+claim_work() {
+  check_work || return 1
+  mkdir -p "$work"
+  (umask 077 && : > "$work/$marker")
+  chmod 700 "$work"
+}
 
 log() { echo "live-harness: $*"; }
 
@@ -52,8 +71,7 @@ check_tools() {
 
 up() {
   check_tools
-  mkdir -p "$work"
-  chmod 700 "$work"
+  claim_work
   kind create cluster --name "$cluster" --image "$KIND_NODE_IMAGE" --kubeconfig "$admin" --wait 120s
   docker run -d --restart=always --name "$registry" --network kind -p "127.0.0.1:$registry_port:5000" "$REGISTRY_IMAGE" >/dev/null
   flux install --kubeconfig "$admin" --components=source-controller,kustomize-controller
@@ -120,7 +138,12 @@ run_tests() {
 down() {
   kind delete cluster --name "$cluster" || true
   docker rm -f "$registry" >/dev/null 2>&1 || true
-  rm -rf "$work"
+  if [ -d "$work" ] && [ -f "$work/$marker" ] && [ ! -L "$work" ]; then
+    rm -rf -- "$work"
+  elif [ -e "$work" ] || [ -L "$work" ]; then
+    log "refusing to delete work directory $work: it was not created by the harness (set LIVE_WORKDIR to a new directory)"
+    return 1
+  fi
 }
 
 report() {
