@@ -1,0 +1,76 @@
+# Live integration harness
+
+The live harness tests fluxplan against a real API server. It creates a
+[kind](https://kind.sigs.k8s.io/) cluster, installs Flux, and lets Flux
+reconcile the base commit of a fixture GitOps repository. The Go tests in
+`test/live` then run as a test identity that may only read and send dry-run
+requests.
+
+## What the harness sets up
+
+- A kind cluster named `fluxplan-live`, from a node image pinned by digest in
+  `scripts/live-harness.sh`.
+- A local OCI registry container on the kind network, also pinned by digest.
+- Flux's source-controller and kustomize-controller, at the version of the
+  pinned Flux CLI.
+- The fixture repository: `test/live/testdata/fixture/base` is committed to a
+  fresh git repository, pushed to the registry with `flux push artifact` and
+  the revision `main@sha1:<commit>`, and reconciled by the `apps`
+  Kustomization from `test/live/testdata/sync.yaml`.
+- The test identity from `test/live/testdata/identity.yaml`: the service
+  account `fluxplan-live/fluxplan-ci`. It can get, list and watch common
+  resources and Flux objects, and create and patch some of them for
+  server-side dry-run apply. It has no access to core Secrets. A
+  ValidatingAdmissionPolicy denies every request from it that is not a dry
+  run.
+- `reader.kubeconfig` in the work directory, with a token for the test
+  identity that expires after one hour. The token is written to a private file
+  and is never printed.
+
+The tests use `cluster.NewConfig`, so every request goes through fluxplan's
+dry-run-only guard. One test also uses a client without the guard, to show
+that the cluster itself denies a write from the test identity.
+
+## Run it locally
+
+You need Docker, git, Go, kubectl, and kind and the Flux CLI at the versions
+that `bash scripts/live-harness.sh pins` prints.
+
+```sh
+go install sigs.k8s.io/kind@v0.33.0
+bash scripts/live-harness.sh
+```
+
+This creates the cluster, seeds it, runs the tests and deletes the cluster.
+Each phase and the total time are printed at the end. To keep the cluster for
+debugging, run `LIVE_KEEP=1 bash scripts/live-harness.sh`, then:
+
+```sh
+bash scripts/live-harness.sh test   # run the tests again
+bash scripts/live-harness.sh down   # delete the cluster and registry
+```
+
+The work directory is `$TMPDIR/fluxplan-live`, or `LIVE_WORKDIR` if set.
+
+## In CI
+
+The `Live integration` workflow runs the harness on every pull request and on
+pushes to `main`, with a 15-minute timeout. The phase times are in the job's
+step summary. It is not a required check.
+
+## Add a live fixture
+
+1. Add or change manifests under `test/live/testdata/fixture/base`. Every
+   directory that Flux should apply must be reachable from the `apps`
+   Kustomization path, or add another Kustomization to
+   `test/live/testdata/sync.yaml`.
+2. If a test needs to read a new kind of resource, grant `get`, `list` and
+   `watch` for it in `test/live/testdata/identity.yaml`, and `create` and
+   `patch` if it needs a dry-run apply. Never grant access to core Secrets.
+3. Add a test in `test/live` with the `live` build tag. Use `cluster.NewConfig`
+   with `FLUXPLAN_LIVE_KUBECONFIG`, so the request goes through the guard.
+4. Run `bash scripts/live-harness.sh` locally, or push and check the
+   `Live integration` workflow.
+
+Never put real credentials in the fixture. The harness creates the only
+token it uses.

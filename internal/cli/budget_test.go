@@ -331,3 +331,17 @@ func TestClippedDiffIgnoresInlineCodeThatStartsWithBackticks(t *testing.T) {
 	require.Contains(t, comment, "```x```")
 	require.NotContains(t, comment, "\n````\n", "inline code was mistaken for a fence and closed")
 }
+
+func TestFailureLogOfOneLongLineKeepsItsEnd(t *testing.T) {
+	log := strings.Repeat("漢", 4000) + " error: the real cause\n"
+	for _, budget := range []int{3000, 600, 300} {
+		t.Run(strconv.Itoa(budget), func(t *testing.T) {
+			comment, full := failureComment(t, log, budget)
+			require.LessOrEqual(t, len(comment), budget)
+			require.True(t, utf8.ValidString(comment))
+			require.Contains(t, comment, "error: the real cause\n```\n")
+			require.Regexp(t, `\n… [0-9]+ bytes omitted …\n`, comment)
+			require.Contains(t, full, log)
+		})
+	}
+}
