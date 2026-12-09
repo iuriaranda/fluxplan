@@ -40,13 +40,27 @@ func mappingKeyName(key *yaml.Node) (string, bool) {
 // yaml tags !!merge. It does not follow aliases, so it takes linear time and
 // still sees every merge key, because an anchored node is visited where it is
 // written. A quoted "<<" is a !!str and is not a merge key.
+// isMergeKey reports whether a mapping key is a merge key as kubeconform's
+// yaml v3 reader sees it. yaml v4 tags a plain << with !!merge as v3 does, but
+// it keeps the non-specific tag of "! <<" and reads the key as a string, while
+// v3 still merges it.
+func isMergeKey(key *yaml.Node) bool {
+	if key == nil || key.Kind != yaml.ScalarNode {
+		return false
+	}
+	if key.ShortTag() == "!!merge" {
+		return true
+	}
+	return key.Tag == "!" && key.Style == 0 && key.Value == "<<"
+}
+
 func containsMergeKey(node *yaml.Node) bool {
 	if node == nil || node.Kind == yaml.AliasNode {
 		return false
 	}
 	if node.Kind == yaml.MappingNode {
 		for i := 0; i+1 < len(node.Content); i += 2 {
-			if node.Content[i].ShortTag() == "!!merge" {
+			if isMergeKey(node.Content[i]) {
 				return true
 			}
 		}
