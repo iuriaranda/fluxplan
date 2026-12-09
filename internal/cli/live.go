@@ -43,9 +43,6 @@ func selectLive(mode, path, hint string) liveCheck {
 		return liveCheck{Status: status, Reason: "no kubeconfig configured", required: mode == "live"}
 	}
 
-	if run := activeRun.Load(); run != nil {
-		run.enableSignals()
-	}
 	ctx, cancel := context.WithTimeout(runContext(), liveProbeTimeout)
 	defer cancel()
 	client, host, err := cluster.NewClient(path, liveProbeTimeout)
