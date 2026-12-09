@@ -221,7 +221,12 @@ func checkRender(binary, path string, restrictEgress bool, env []string, stderr 
 		raw, diagnostics, err := runDiff(binary, path, result.Base, restrictEgress, env, supply.files)
 		if errors.As(err, &exitErr) {
 			result.Status = "failed"
-			posted, full := failureReport("flate diff", exitErr.ExitCode(), diagnostics, limits)
+			var notices []string
+			if baseErr != nil {
+				// The base lookup is skipped, so flate may miss inputs that only the base needs.
+				notices = append(notices, skippedBaseLookupNotice)
+			}
+			posted, full := failureReport("flate diff", exitErr.ExitCode(), diagnostics, limits, notices...)
 			return posted, full, nil
 		}
 		if err != nil {
@@ -251,6 +256,8 @@ func checkRender(binary, path string, restrictEgress bool, env []string, stderr 
 	result.liveSectionWritten = true
 	return posted, full, nil
 }
+
+const skippedBaseLookupNotice = "⚠️ The base copy could not be made, so fluxplan did not look for placeholder inputs on the base revision."
 
 func placeholderFailure(result *report, err *placeholderError) (string, string, error) {
 	result.Status = "failed"

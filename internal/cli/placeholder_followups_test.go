@@ -55,9 +55,8 @@ func TestPlaceholderMergesKeysOfDuplicateDocuments(t *testing.T) {
 	}
 }
 
-// A document that is merged for one reference must not share its key map with
-// the document that is merged for another.
-func TestPlaceholderDuplicateMergeDoesNotLeakAcrossReferences(t *testing.T) {
+// Documents of different names merge their keys separately for each reference.
+func TestPlaceholderDuplicateMergeKeepsKeysPerReference(t *testing.T) {
 	repo := fixtureRepo(t)
 	writePlaceholderFixture(t, repo, "a.yaml", "kind: Secret\nmetadata: {name: first}\ndata: {A: ignored}\nsops: {}\n")
 	writePlaceholderFixture(t, repo, "b.yaml", "kind: Secret\nmetadata: {name: first}\ndata: {B: ignored}\nsops: {}\n")
@@ -129,4 +128,34 @@ func TestPlaceholderFailureWithoutFurtherInputsHasNoRoundCapMessage(t *testing.T
 	require.Equal(t, 1, code)
 	require.NotContains(t, outputs[2], "stopped after")
 	require.Contains(t, outputs[2], "unrelated failure")
+}
+
+const baseCopyNotice = "⚠️ The base copy could not be made, so fluxplan did not look for placeholder inputs on the base revision.\n"
+
+func placeholderBaseRepo(t *testing.T) string {
+	t.Helper()
+	repo := fixtureRepo(t)
+	writePlaceholderFixture(t, repo, "cluster-config.sops.yaml", "kind: Secret\nmetadata: {name: cluster-config}\ndata: {HOST: ignored}\nsops: {}\n")
+	return repo
+}
+
+func TestPlaceholderDiffFailureNamesTheSkippedBaseLookup(t *testing.T) {
+	repo := placeholderBaseRepo(t)
+	fake := fakeFlateSecrets(t, repo, flateResult{stderr: blockedClusterConfig, code: 1}, flateResult{stderr: "boom", code: 1},
+		flateResult{stdout: "[]"}, flateResult{stdout: "[]"}, flateResult{})
+	code, outputs := runPlaceholder(t, repo, fake, "--base", "no-such-revision")
+	require.Equal(t, 1, code, outputs[1])
+	for _, markdown := range []string{outputs[0], outputs[2], outputs[3]} {
+		require.Contains(t, markdown, "`flate diff` exited 1.\n\n"+baseCopyNotice+"\n```\nboom\n```\n")
+	}
+}
+
+func TestPlaceholderDiffFailureWithABaseCopyHasNoSkippedLookupNotice(t *testing.T) {
+	repo := placeholderBaseRepo(t)
+	fake := fakeFlateSecrets(t, repo, flateResult{stderr: blockedClusterConfig, code: 1}, flateResult{stderr: "boom", code: 1},
+		flateResult{stdout: "[]"}, flateResult{stdout: "[]"}, flateResult{})
+	code, outputs := runPlaceholder(t, repo, fake, "--base", "main")
+	require.Equal(t, 1, code, outputs[1])
+	require.Contains(t, outputs[2], "`flate diff` exited 1.")
+	require.NotContains(t, outputs[2], "base copy could not be made")
 }
