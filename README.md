@@ -254,7 +254,14 @@ That covers `{}`, `{matchLabels: {}}` and `{matchExpressions: []}`. Other
 selectors require live namespace labels and are skipped offline. The report also
 flags suspended Flux owners and reconcile-disabled workloads. A deleted
 workload under a suspended owner, or one marked reconcile-disabled, gets the same
-warning, because Flux does not prune it and it keeps running.
+warning, because Flux does not prune it and it keeps running. Flux also skips
+the prune in two other cases, and a deleted workload then gets a "Not pruned"
+warning that it will keep running after the change merges: the workload has the
+annotation or label `kustomize.toolkit.fluxcd.io/prune: disabled`, or the
+Kustomization that applies it sets `spec.prune: false`. The report checks only
+that Kustomization, which is the parent that flate reports or the one named by
+the Flux labels on the workload. A HelmRelease removes its own objects, so its
+workloads are not checked for `prune: false`.
 
 Each workload gets at most one warning per kind. Readiness and PVC warnings
 list up to three names, and host port warnings list up to five ports, with

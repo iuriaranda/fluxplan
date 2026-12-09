@@ -21,6 +21,7 @@ type rolloutResource struct {
 	}
 	Spec struct {
 		Suspend     bool
+		Prune       *bool
 		AccessModes []string
 	}
 }
