@@ -74,7 +74,7 @@ up() {
   claim_work
   kind create cluster --name "$cluster" --image "$KIND_NODE_IMAGE" --kubeconfig "$admin" --wait 120s
   docker run -d --restart=always --name "$registry" --network kind -p "127.0.0.1:$registry_port:5000" "$REGISTRY_IMAGE" >/dev/null
-  flux install --kubeconfig "$admin" --components=source-controller,kustomize-controller
+  flux install --kubeconfig "$admin" --components=source-controller,kustomize-controller,helm-controller
   kubectl --kubeconfig "$admin" apply -f - < "$testdata/identity.yaml"
   write_reader_kubeconfig
 }
@@ -130,6 +130,12 @@ seed() {
   # Scale the Deployment as a HorizontalPodAutoscaler would, so that a field
   # manager other than kustomize-controller owns spec.replicas.
   kubectl --kubeconfig "$admin" -n fixture scale deployment/web --replicas=2
+  # Objects of three HelmReleases, as helm-controller would leave them: server
+  # side apply (an Apply entry), client-side apply (an Update entry) and a
+  # method that cannot be told (another manager). The harness has no chart.
+  kubectl --kubeconfig "$admin" apply --server-side --field-manager=helm-controller -f "$testdata/helm/ssa.yaml"
+  kubectl --kubeconfig "$admin" apply --field-manager=helm-controller -f "$testdata/helm/csa.yaml"
+  kubectl --kubeconfig "$admin" apply --server-side --field-manager=other-tool -f "$testdata/helm/unknown.yaml"
   echo "main@sha1:$sha" > "$work/base-revision"
 }
 

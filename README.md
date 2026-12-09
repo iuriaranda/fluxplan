@@ -158,18 +158,29 @@ live diff for objects that a Kustomization owns. Capacity and live rollout
 facts are pending.
 
 The live diff renders the head with flate, then sends each rendered object to
-the API server as a server-side dry-run apply with `force=true` and the field
-manager `kustomize-controller`. It diffs the object that comes back, which
-carries the server's defaults, against the live object. A field that another
-manager owns, such as `spec.replicas` under a HorizontalPodAutoscaler, takes the
-rendered value and does not cause a conflict. Secrets are never sent. Role,
-ClusterRole, RoleBinding and ClusterRoleBinding objects are counted but not
-sent, because a dry run of them needs `escalate` and `bind`. Admission policy
-objects are counted but not sent. HelmRelease-owned objects are not compared
-live yet. With `--base`, deletions and HelmRelease-owned objects still come from
-the offline comparison. An object that cannot be compared, for example because
-the cluster refuses the dry run, is listed with a fixed reason and sets `status`
-to `partial`. The CI identity needs `create` and `patch` for the kinds that it
+the API server as a server-side dry-run apply with `force=true` and diffs the
+object that comes back, which carries the server's defaults, against the live
+object. Objects of a Kustomization apply as the field manager
+`kustomize-controller`. A field that another manager owns, such as
+`spec.replicas` under a HorizontalPodAutoscaler, takes the rendered value and
+does not cause a conflict. Objects of a HelmRelease apply as `helm-controller`.
+Secrets are never sent. Role, ClusterRole, RoleBinding and ClusterRoleBinding
+objects are counted but not sent, because a dry run of them needs `escalate`
+and `bind`. Admission policy objects are counted but not sent.
+
+A HelmRelease that helm-controller applies server-side gets an exact diff. One
+that applies client-side cannot be reproduced, because Helm's three-way merge
+needs the previous release manifest, which is in a Secret that the CI identity
+cannot read. fluxplan infers the method from the live objects' managed fields:
+an `Apply` entry for `helm-controller` means server-side and an `Update` entry
+means client-side. For a client-side release, or when the method cannot be
+determined, a field that the chart removed can still be live and show as
+unchanged. Those rows are marked `(approximate)` next to the HelmRelease in the
+summary and the drill-down. A release with no live objects is all created rows
+and is exact. With `--base`, deletions still come from the offline comparison.
+An object that cannot be compared, for example because the cluster refuses the
+dry run, is listed with a fixed reason and sets `status` to `partial`. The CI
+identity needs `create` and `patch` for the kinds that it
 compares. The transport guard still allows only reads and dry-run applies.
 
 `changes.json` includes `live.status` and `live.reason`. When

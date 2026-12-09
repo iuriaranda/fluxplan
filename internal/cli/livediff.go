@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/iuriaranda/fluxplan/internal/cluster"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -22,6 +23,10 @@ const (
 	// Applying as the same manager lets the dry run drop fields that the
 	// controller applied before and the render no longer has.
 	liveFieldManager = "kustomize-controller"
+	// helmFieldManager is the field manager helm-controller applies as. With
+	// server-side apply it is the manager of the Apply entry, with client-side
+	// apply the manager of an Update entry.
+	helmFieldManager = "helm-controller"
 	liveDiffWorkers  = 8
 	liveBuildLimit   = 256 << 20
 	maxLiveFailures  = 10
@@ -50,8 +55,70 @@ type liveDiffReport struct {
 	Unchanged     int           `json:"unchanged"`
 	OmittedRBAC   int           `json:"omittedRbac"`
 	OmittedPolicy int           `json:"omittedPolicy"`
-	HelmRelease   int           `json:"helmRelease"`
+	Releases      []liveRelease `json:"releases,omitempty"`
 	Failed        []liveFailure `json:"failed,omitempty"`
+}
+
+// helmMethod is how helm-controller applies a release.
+type helmMethod string
+
+const (
+	methodNew        helmMethod = "new"
+	methodServerSide helmMethod = "server-side"
+	methodClientSide helmMethod = "client-side"
+	methodUnknown    helmMethod = "unknown"
+)
+
+// liveRelease records how a HelmRelease's live diff was computed. A release
+// that applies client-side, or whose method cannot be determined, has an
+// approximate diff.
+type liveRelease struct {
+	Namespace   string     `json:"namespace"`
+	Name        string     `json:"name"`
+	Method      helmMethod `json:"method"`
+	Approximate bool       `json:"approximate"`
+}
+
+// inferHelmMethod reads how helm-controller applied a release from the
+// managed fields of its live objects. Helm records the method in Secrets that
+// the CI identity cannot read. An Apply entry for helm-controller means
+// server-side apply and an Update entry means client-side apply. An Update
+// entry left next to an Apply entry is from before a release moved to
+// server-side apply, so Apply wins within an object. One object that
+// helm-controller only updated makes the release client-side.
+func inferHelmMethod(live []*unstructured.Unstructured) helmMethod {
+	if len(live) == 0 {
+		return methodNew
+	}
+	managed, serverSide := 0, 0
+	for _, obj := range live {
+		var applied, updated bool
+		for _, entry := range obj.GetManagedFields() {
+			if entry.Manager != helmFieldManager || entry.Subresource != "" {
+				continue
+			}
+			switch entry.Operation {
+			case metav1.ManagedFieldsOperationApply:
+				applied = true
+			case metav1.ManagedFieldsOperationUpdate:
+				updated = true
+			}
+		}
+		if applied || updated {
+			managed++
+		}
+		if applied {
+			serverSide++
+		}
+	}
+	switch {
+	case managed == 0:
+		return methodUnknown
+	case serverSide == managed:
+		return methodServerSide
+	default:
+		return methodClientSide
+	}
 }
 
 type liveBuildError struct{ Reason string }
@@ -157,17 +224,51 @@ type liveOutcome struct {
 	rolloutOnly *change
 }
 
+type liveJob struct {
+	obj     *unstructured.Unstructured
+	owner   owner
+	current *unstructured.Unstructured
+	getErr  error
+}
+
+func (j *liveJob) manager() string {
+	if j.owner.Kind == "HelmRelease" {
+		return helmFieldManager
+	}
+	return liveFieldManager
+}
+
+// forEach runs fn for every index with a bounded number of workers.
+func forEach(n int, fn func(i int)) {
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, liveDiffWorkers)
+	for i := range n {
+		wg.Add(1)
+		slots <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-slots }()
+			fn(i)
+		}()
+	}
+	wg.Wait()
+}
+
 // liveChanges compares the rendered objects with the cluster. It sends each
-// Kustomization-owned object to the API server as a forced server-side dry-run
-// apply and diffs the object that comes back, which carries the server's
-// defaults, against the live object.
+// object to the API server as a forced server-side dry-run apply and diffs the
+// object that comes back, which carries the server's defaults, against the live
+// object. Objects of a Kustomization apply as kustomize-controller and objects
+// of a HelmRelease as helm-controller.
+//
+// A release that helm-controller applies client-side cannot be reproduced, since
+// Helm's three-way merge needs the previous release manifest from a Secret. Its
+// objects still go through the same dry run, which keeps every field that the
+// render does not set, so a field the chart removed stays live and shows as
+// unchanged. Those rows are marked approximate, and so are those of a release
+// whose method cannot be determined.
 func liveChanges(ctx context.Context, api liveAPI, rendered []*unstructured.Unstructured) ([]change, []change, liveDiffReport) {
 	var info liveDiffReport
-	type job struct {
-		obj   *unstructured.Unstructured
-		owner owner
-	}
-	var jobs []job
+	var jobs []*liveJob
 	for _, obj := range rendered {
 		switch omitted(obj.GetAPIVersion(), obj.GetKind()) {
 		case omitSecret:
@@ -180,30 +281,52 @@ func liveChanges(ctx context.Context, api liveAPI, rendered []*unstructured.Unst
 			continue
 		}
 		own := secretOwner(obj.GetLabels())
-		if own.Kind == "HelmRelease" {
-			info.HelmRelease++
-			continue
-		}
 		if own.Kind == "" {
 			own.Kind = "Kustomization"
 		}
-		jobs = append(jobs, job{obj, own})
+		jobs = append(jobs, &liveJob{obj: obj, owner: own})
 	}
 	info.Compared = len(jobs)
 
-	outcomes := make([]liveOutcome, len(jobs))
-	var wg sync.WaitGroup
-	slots := make(chan struct{}, liveDiffWorkers)
-	for i, j := range jobs {
-		wg.Add(1)
-		slots <- struct{}{}
-		go func() {
-			defer wg.Done()
-			defer func() { <-slots }()
-			outcomes[i] = compareLive(ctx, api, j.obj, j.owner)
-		}()
+	forEach(len(jobs), func(i int) {
+		job := jobs[i]
+		job.current, job.getErr = api.Get(ctx, withoutStatus(job.obj))
+	})
+
+	type releaseKey struct{ namespace, name string }
+	existing := map[releaseKey][]*unstructured.Unstructured{}
+	var order []releaseKey
+	for _, job := range jobs {
+		if job.owner.Kind != "HelmRelease" {
+			continue
+		}
+		key := releaseKey{job.owner.Namespace, job.owner.Name}
+		if _, seen := existing[key]; !seen {
+			order = append(order, key)
+			existing[key] = nil
+		}
+		if job.getErr == nil {
+			existing[key] = append(existing[key], job.current)
+		}
 	}
-	wg.Wait()
+	approximate := map[releaseKey]bool{}
+	for _, key := range order {
+		method := inferHelmMethod(existing[key])
+		approximate[key] = method == methodClientSide || method == methodUnknown
+		info.Releases = append(info.Releases, liveRelease{Namespace: key.namespace, Name: key.name, Method: method, Approximate: approximate[key]})
+	}
+	slices.SortFunc(info.Releases, func(a, b liveRelease) int {
+		return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name))
+	})
+
+	outcomes := make([]liveOutcome, len(jobs))
+	forEach(len(jobs), func(i int) {
+		job := jobs[i]
+		if job.owner.Kind == "HelmRelease" {
+			job.owner.Approximate = approximate[releaseKey{job.owner.Namespace, job.owner.Name}]
+		}
+		outcomes[i] = compareLive(ctx, api, job)
+	})
 
 	var rows, rolloutOnly []change
 	for _, outcome := range outcomes {
@@ -225,22 +348,27 @@ func liveChanges(ctx context.Context, api liveAPI, rendered []*unstructured.Unst
 	return rows, rolloutOnly, info
 }
 
-func compareLive(ctx context.Context, api liveAPI, desired *unstructured.Unstructured, own owner) liveOutcome {
-	apply := desired.DeepCopy()
-	unstructured.RemoveNestedField(apply.Object, "status")
+func withoutStatus(obj *unstructured.Unstructured) *unstructured.Unstructured {
+	clean := obj.DeepCopy()
+	unstructured.RemoveNestedField(clean.Object, "status")
+	return clean
+}
+
+func compareLive(ctx context.Context, api liveAPI, job *liveJob) liveOutcome {
+	apply := withoutStatus(job.obj)
 	fail := func(err error) liveOutcome {
 		return liveOutcome{failure: &liveFailure{Kind: apply.GetKind(), Namespace: apply.GetNamespace(), Name: apply.GetName(), Reason: cluster.Reason(err)}}
 	}
 	row := change{
 		APIVersion: apply.GetAPIVersion(), Kind: apply.GetKind(), Namespace: apply.GetNamespace(), Name: apply.GetName(),
-		Owner: own, Edits: []edit{},
+		Owner: job.owner, Edits: []edit{},
 	}
 
-	current, err := api.Get(ctx, apply)
+	current, err := job.current, job.getErr
 	if err != nil && !cluster.IsNotFound(err) {
 		return fail(err)
 	}
-	result, applyErr := api.DryRunApply(ctx, apply, liveFieldManager)
+	result, applyErr := api.DryRunApply(ctx, apply, job.manager())
 	if cluster.IsNotFound(err) {
 		// A new object. Its namespace can be new too, and then the server has
 		// nothing to apply it to, so the render itself is what gets created.
@@ -251,8 +379,7 @@ func compareLive(ctx context.Context, api liveAPI, desired *unstructured.Unstruc
 		case !cluster.IsNotFound(applyErr):
 			return fail(applyErr)
 		}
-		manifest := stored.DeepCopy().Object
-		unstructured.RemoveNestedField(manifest, "status")
+		manifest := withoutStatus(stored).Object
 		row.Action, row.WhatChanged, row.manifest = created, "added", strip(manifest)
 		if isWorkload(row) {
 			row.workload = &workloadPair{nil, cloneObject(manifest)}
@@ -263,9 +390,7 @@ func compareLive(ctx context.Context, api liveAPI, desired *unstructured.Unstruc
 		return fail(applyErr)
 	}
 
-	before, after := current.DeepCopy().Object, result.DeepCopy().Object
-	unstructured.RemoveNestedField(before, "status")
-	unstructured.RemoveNestedField(after, "status")
+	before, after := withoutStatus(current).Object, withoutStatus(result).Object
 	if isWorkload(row) {
 		row.workload = &workloadPair{cloneObject(before), cloneObject(after)}
 	}
@@ -282,13 +407,11 @@ func compareLive(ctx context.Context, api liveAPI, desired *unstructured.Unstruc
 }
 
 // keepOfflineRows drops the offline rows that the live diff replaces. The
-// live diff covers Kustomization-owned objects that exist in the render, so
-// the offline comparison with the base still supplies deletions and
-// HelmRelease-owned objects.
+// live diff covers every created and changed object in the render, so the
+// offline comparison with the base still supplies only the deletions.
 func keepOfflineRows(r *report) {
-	keep := func(row change) bool { return row.Action == deleted || row.Owner.Kind == "HelmRelease" }
-	r.Changes = slices.DeleteFunc(r.Changes, func(row change) bool { return !keep(row) })
-	r.rolloutOnly = slices.DeleteFunc(r.rolloutOnly, func(row change) bool { return row.Owner.Kind != "HelmRelease" })
+	r.Changes = slices.DeleteFunc(r.Changes, func(row change) bool { return row.Action != deleted })
+	r.rolloutOnly = nil
 }
 
 // applyLiveDiff runs the live diff and merges it into r.
@@ -319,6 +442,17 @@ func applyLiveDiff(api liveAPI, binary, path string, restrictEgress bool, env, s
 
 func (info liveDiffReport) markdown() string {
 	var out strings.Builder
+	for _, release := range info.Releases {
+		if !release.Approximate {
+			continue
+		}
+		why := "it applies client-side"
+		if release.Method == methodUnknown {
+			why = "its apply method could not be determined"
+		}
+		fmt.Fprintf(&out, "⚠️ HelmRelease %s cannot be compared exactly: %s, so a field that the chart removed can still be live and show as unchanged. Its rows are marked (approximate).\n\n",
+			inlineCode(resourceName(release.Namespace, release.Name)), why)
+	}
 	if info.OmittedRBAC > 0 || info.OmittedPolicy > 0 {
 		fmt.Fprintf(&out, "RBAC objects omitted: %d (a server-side dry run of those kinds needs escalate and bind). Admission policy objects omitted: %d.\n\n",
 			info.OmittedRBAC, info.OmittedPolicy)

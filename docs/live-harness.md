@@ -11,8 +11,9 @@ requests.
 - A kind cluster named `fluxplan-live`, from a node image pinned by digest in
   `scripts/live-harness.sh`.
 - A local OCI registry container on the kind network, also pinned by digest.
-- Flux's source-controller and kustomize-controller, at the version of the
-  pinned Flux CLI.
+- Flux's source-controller, kustomize-controller and helm-controller, at the
+  version of the pinned Flux CLI. helm-controller is there for its CRDs; no
+  HelmRelease is reconciled.
 - The fixture repository: `test/live/testdata/fixture/base` is committed to a
   fresh git repository, pushed to the registry with `flux push artifact` and
   the revision `main@sha1:<commit>`, and reconciled by the `apps`
@@ -20,7 +21,10 @@ requests.
   ConfigMap and a Deployment with zero replicas. After Flux is ready, the
   harness scales the Deployment to two replicas as a HorizontalPodAutoscaler
   would, so a field manager other than `kustomize-controller` owns
-  `spec.replicas`.
+  `spec.replicas`. The seed also applies one ConfigMap for each of three
+  HelmReleases (`test/live/testdata/helm`), as helm-controller would leave
+  them: server-side apply, client-side apply, and another manager so that the
+  method cannot be told.
 - The test identity from `test/live/testdata/identity.yaml`: the service
   account `fluxplan-live/fluxplan-ci`. It can get, list and watch common
   resources and Flux objects, and create and patch some of them for

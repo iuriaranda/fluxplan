@@ -87,10 +87,14 @@ type liveRow struct {
 	Namespace   string `json:"namespace"`
 	Name        string `json:"name"`
 	WhatChanged string `json:"whatChanged"`
-	Edits       []struct {
-		Path string `json:"path"`
-		Old  any    `json:"old"`
-		New  any    `json:"new"`
+	Owner       struct {
+		Approximate bool `json:"approximate"`
+	} `json:"owner"`
+	Edits []struct {
+		Path   string `json:"path"`
+		Change string `json:"change"`
+		Old    any    `json:"old"`
+		New    any    `json:"new"`
 	} `json:"edits"`
 }
 
@@ -99,10 +103,14 @@ type liveReport struct {
 	Live     struct{ Status string } `json:"live"`
 	Changes  []liveRow               `json:"changes"`
 	LiveDiff struct {
-		Compared      int                                              `json:"compared"`
-		OmittedRBAC   int                                              `json:"omittedRbac"`
-		OmittedPolicy int                                              `json:"omittedPolicy"`
-		Failed        []struct{ Kind, Namespace, Name, Reason string } `json:"failed"`
+		Compared      int `json:"compared"`
+		OmittedRBAC   int `json:"omittedRbac"`
+		OmittedPolicy int `json:"omittedPolicy"`
+		Releases      []struct {
+			Name, Method string
+			Approximate  bool
+		} `json:"releases"`
+		Failed []struct{ Kind, Namespace, Name, Reason string } `json:"failed"`
 	} `json:"liveDiff"`
 	text string
 }
@@ -182,4 +190,67 @@ func TestLiveDiffForcesPastAFieldAnotherManagerOwns(t *testing.T) {
 	require.EqualValues(t, 2, web.Edits[0].Old, "the live value is the scaler's")
 	require.EqualValues(t, 1, web.Edits[0].New)
 	require.Empty(t, report.LiveDiff.Failed, report.text)
+}
+
+// withReleases adds three HelmReleases to a head checkout. Each renders one
+// ConfigMap, named after the release, from a chart in the checkout. The chart
+// no longer sets the data key stale, which the seeded live objects still have.
+func withReleases(t *testing.T, root string) {
+	t.Helper()
+	writeFile(t, filepath.Join(root, "charts", "app", "Chart.yaml"), "apiVersion: v2\nname: app\nversion: 0.1.0\n")
+	writeFile(t, filepath.Join(root, "charts", "app", "values.yaml"), "mode: head\n")
+	writeFile(t, filepath.Join(root, "charts", "app", "templates", "cm.yaml"),
+		"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: {{ .Release.Name }}-cm\ndata:\n  mode: {{ .Values.mode }}\n")
+	var releases strings.Builder
+	for _, name := range []string{"ssa", "csa", "unknown"} {
+		releases.WriteString("---\napiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: " + name + "\n  namespace: fixture\n" +
+			"spec:\n  interval: 10m\n  chart:\n    spec:\n      chart: ./charts/app\n      sourceRef:\n        kind: GitRepository\n        name: flux-system\n        namespace: flux-system\n" +
+			"  values:\n    mode: head\n")
+	}
+	writeFile(t, filepath.Join(root, "apps", "releases.yaml"), strings.TrimPrefix(releases.String(), "---\n"))
+	kustomization := filepath.Join(root, "apps", "kustomization.yaml")
+	data, err := os.ReadFile(kustomization)
+	require.NoError(t, err)
+	writeFile(t, kustomization, string(data)+"  - releases.yaml\n")
+}
+
+// The seeded objects carry the managed fields entries that helm-controller
+// leaves for each way of applying a release.
+func TestLiveDiffTellsHelmReleaseApplyMethodsApart(t *testing.T) {
+	head := headCheckout(t, "base", 2, "registry.k8s.io/pause:3.10")
+	withReleases(t, head)
+	report := runFluxplan(t, head)
+
+	methods := map[string]string{}
+	approximate := map[string]bool{}
+	for _, release := range report.LiveDiff.Releases {
+		methods[release.Name], approximate[release.Name] = release.Method, release.Approximate
+	}
+	require.Equal(t, map[string]string{"ssa": "server-side", "csa": "client-side", "unknown": "unknown"}, methods, report.text)
+
+	paths := func(row *liveRow) map[string]string {
+		changes := map[string]string{}
+		for _, edit := range row.Edits {
+			changes[edit.Path] = edit.Change
+		}
+		return changes
+	}
+
+	exact := report.row("ConfigMap", "ssa-cm")
+	require.NotNil(t, exact, report.text)
+	require.False(t, exact.Owner.Approximate, "a server-side apply release is exact")
+	require.Equal(t, map[string]string{"data.mode": "changed", "data.stale": "removed"}, paths(exact),
+		"server-side apply as helm-controller drops the key the chart stopped rendering")
+
+	for _, name := range []string{"csa-cm", "unknown-cm"} {
+		row := report.row("ConfigMap", name)
+		require.NotNil(t, row, report.text)
+		require.True(t, row.Owner.Approximate, name+" must be marked approximate:\n"+report.text)
+		require.Equal(t, map[string]string{"data.mode": "changed"}, paths(row),
+			"an approximate diff cannot see a field that the chart removed")
+	}
+	require.True(t, strings.Contains(report.text, "(approximate)"), report.text)
+	require.Contains(t, report.text, "HelmRelease `fixture/csa` cannot be compared exactly")
+	require.Empty(t, report.LiveDiff.Failed, report.text)
+	require.Equal(t, "ok", report.Status)
 }

@@ -50,11 +50,14 @@ d="$tmp/all"
 [ "$(cat "$d/code")" = 0 ] || { cat "$d/out"; fail "all: expected exit 0"; }
 grep -Eq '^kind create cluster .*--image kindest/node:v[0-9.]+@sha256:[0-9a-f]{64}' "$d/calls" || { cat "$d/calls"; fail "kind node image must be pinned by digest"; }
 grep -Eq '^docker run .*registry:[0-9.]+@sha256:[0-9a-f]{64}' "$d/calls" || fail "registry image must be pinned by digest"
-grep -Eq '^flux install .*--components=source-controller,kustomize-controller' "$d/calls" || fail "flux install must install the source and kustomize controllers"
+grep -Eq '^flux install .*--components=source-controller,kustomize-controller,helm-controller' "$d/calls" || fail "flux install must install the source, kustomize and helm controllers"
 grep -Eq '^flux push artifact oci://127\.0\.0\.1:5001/fixture:base .*--revision=main@sha1:[0-9a-f]{40}' "$d/calls" || { cat "$d/calls"; fail "the fixture base commit must be pushed with its revision"; }
 grep -q 'url: oci://172.18.0.9:5000/fixture' "$d/applied" || { cat "$d/applied"; fail "the OCIRepository must point at the registry on the kind network"; }
 grep -q 'kind: ValidatingAdmissionPolicy$' "$d/applied" || fail "the dry-run-only admission policy must be applied"
 grep -Eq '^kubectl .*wait .*kustomization/apps' "$d/calls" || fail "seed must wait for the Kustomization"
+grep -Eq '^kubectl .*apply --server-side --field-manager=helm-controller -f .*/helm/ssa.yaml' "$d/calls" || { cat "$d/calls"; fail "seed must apply the server-side release object as helm-controller"; }
+grep -Eq '^kubectl .*apply --field-manager=helm-controller -f .*/helm/csa.yaml' "$d/calls" || fail "seed must apply the client-side release object as helm-controller"
+grep -Eq '^kubectl .*apply --server-side --field-manager=other-tool -f .*/helm/unknown.yaml' "$d/calls" || fail "seed must apply the undetermined release object as another manager"
 grep -Eq '^kubectl .*-n fixture scale deployment/web --replicas=2' "$d/calls" || { cat "$d/calls"; fail "seed must scale the Deployment so another field manager owns spec.replicas"; }
 grep -Eq '^go test -tags live -count=1 \./test/live/\.\.\.' "$d/calls" || fail "the live tests must run"
 grep -Eq '^kind delete cluster --name fluxplan-live' "$d/calls" || fail "the cluster must be deleted after the run"

@@ -1,0 +1,15 @@
+# Stands in for an object that a HelmRelease named unknown applied. There is no
+# helm-controller in the harness, so the seed script applies it with a field
+# manager that leaves the managed fields entry that the controller would.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: unknown-cm
+  namespace: fixture
+  labels:
+    helm.toolkit.fluxcd.io/name: unknown
+    helm.toolkit.fluxcd.io/namespace: fixture
+data:
+  mode: base
+  # The chart no longer renders this key.
+  stale: "yes"
