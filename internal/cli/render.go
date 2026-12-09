@@ -69,58 +69,43 @@ func renderReport(r report, limits commentLimits) (posted, full string) {
 		}
 	}
 	hasTable := r.Base != "" && len(r.Changes) > 0
-	var validationBase string
 	baseWith := func(rows int) string {
 		if !hasTable || rows >= len(r.Changes) {
 			return summary
 		}
 		return summary[:tableAt] + renderTable(r.Changes, rows) + summary[tableEnd:]
 	}
-	// postedFor builds the posted summary with at most rows table rows.
-	// validationBase sets the validation budget. The shortest rollout section
-	// stays reserved for the rollout counts. The drain section is a warning,
-	// so it gets only the room left after validation, the table and rollout.
-	postedFor := func(rows int) (posted, validation string) {
+	// Priority in the posted comment: validation findings, then table rows,
+	// then rollout entries, then drain entries. Validation's room is measured
+	// against a table with no rows and the shortest rollout and drain
+	// sections, so findings get that room before table rows, while the
+	// shortest rollout and drain sections stay reserved.
+	shortestSections := len(live) + len(renderRollout(r, 0)) + len(renderDrain(r, 0))
+	validation, commentFindings, _ := renderValidation(r.Validation, limits.bytes-len(baseWith(0))-shortestSections)
+	postedFor := func(rows int) string {
 		base := baseWith(rows)
-		validation, commentFindings, _ := renderValidation(r.Validation, limits.bytes-len(validationBase)-len(live)-len(renderRollout(r, 0)))
 		prefix, suffix := base[:validationAt]+validation, base[validationAt:]
-		room := limits.bytes - len(prefix) - len(commentFindings) - len(suffix) - len(live) - len(renderDrain(r, drainCommentLimit))
+		room := limits.bytes - len(prefix) - len(commentFindings) - len(suffix) - len(live) - len(renderDrain(r, 0))
 		rollout := fitRollout(r, room)
-		return prefix + commentFindings + suffix + rollout + fitDrain(r, limits.bytes-len(prefix)-len(commentFindings)-len(suffix)-len(live)-len(rollout)) + live, validation
+		return prefix + commentFindings + suffix + rollout + fitDrain(r, limits.bytes-len(prefix)-len(commentFindings)-len(suffix)-len(live)-len(rollout)) + live
 	}
 	// Keep every table row when the posted summary fits. Otherwise keep the
-	// most rows that fit, with a "+N more" line.
+	// most rows that fit, with a "+N more" line. When even a table with no
+	// rows does not fit, the comment keeps no rows.
 	rows := len(r.Changes)
-	validationBase = baseWith(rows)
-	postedSummary, validation := postedFor(rows)
+	postedSummary := postedFor(rows)
 	if hasTable && len(postedSummary) > limits.bytes {
-		// The posted summary is over budget, so table rows give way. Search the
-		// most rows whose posted summary fits the budget. Each candidate uses
-		// its own base for the validation budget, so table rows keep their room
-		// before validation findings. Only when no row fits does validation get
-		// the room of a table with no rows, and then only if that summary fits.
-		found := false
 		lo, hi := 0, rows-1
+		rows = 0
 		for lo <= hi {
 			mid := (lo + hi) / 2
-			validationBase = baseWith(mid)
-			if candidate, _ := postedFor(mid); len(candidate) <= limits.bytes {
-				rows, lo, found = mid, mid+1, true
+			if len(postedFor(mid)) <= limits.bytes {
+				rows, lo = mid, mid+1
 			} else {
 				hi = mid - 1
 			}
 		}
-		if found {
-			validationBase = baseWith(rows)
-			postedSummary, validation = postedFor(rows)
-		} else {
-			validationBase = baseWith(0)
-			if candidate, v := postedFor(0); len(candidate) <= limits.bytes {
-				postedSummary, validation = candidate, v
-			}
-			// Otherwise even a table with no rows is over budget. Keep every
-			// row and the validation budget of the full base, as before.
-		}
+		postedSummary = postedFor(rows)
 	}
 	_, _, fullFindings := renderValidation(r.Validation, limits.bytes)
 	fullSummary := summary[:validationAt] + validation + fullFindings + summary[validationAt:] + renderRollout(r, rolloutFullLimit) + renderDrain(r, drainFullLimit) + live

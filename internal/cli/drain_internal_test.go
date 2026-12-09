@@ -43,20 +43,27 @@ func TestValidationFindingsGetRoomBeforeDrainSafety(t *testing.T) {
 	for _, budget := range []int{9000, 6000, 5000, 4500, 4250, 1800} {
 		posted, _ := renderReport(r, commentLimits{bytes: budget})
 		require.Positive(t, strings.Count(posted, "invalid type"), "budget %d", budget)
+		require.LessOrEqual(t, len(posted), budget, "budget %d", budget)
 	}
 }
 
-// The rollout section is fitted before the drain section. Its room must leave
-// space for the drain entries.
-func TestDrainBudgetReserveKeepsDrainEntriesBesideTheRolloutSection(t *testing.T) {
+// Rollout entries come before drain entries. The rollout section's room
+// reserves only the shortest drain section, so the drain heading and its
+// skipped-check line stay, and drain entries use what rollout leaves.
+func TestRolloutEntriesComeBeforeDrainEntries(t *testing.T) {
 	r := drainFixtureReport(liveOffline, 3)
 	roll := &rolloutReport{Workloads: []rolloutWorkload{}}
 	for i := 0; i < 8; i++ {
 		roll.Workloads = append(roll.Workloads, rolloutWorkload{Action: "rolls", Kind: "Deployment", Namespace: "apps", Name: fmt.Sprintf("w-%d", i), Strategy: "RollingUpdate"})
 	}
 	r.Rollout = roll
-	for _, budget := range []int{610, 640, 670, 690, 700} {
+	for _, budget := range []int{610, 640, 670, 690, 700, 900} {
 		posted, _ := renderReport(r, commentLimits{bytes: budget})
-		require.Positive(t, strings.Count(posted, "and no PodDisruptionBudget"), "budget %d", budget)
+		require.LessOrEqual(t, len(posted), budget, "budget %d", budget)
+		require.Contains(t, posted, "### Drain safety", "budget %d", budget)
+		require.Contains(t, posted, drainSkippedOffline, "budget %d", budget)
 	}
+	posted, _ := renderReport(r, commentLimits{bytes: 700})
+	require.Positive(t, strings.Count(posted, "- 🔄 Deployment"))
+	require.Zero(t, strings.Count(posted, "and no PodDisruptionBudget"))
 }

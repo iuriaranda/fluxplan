@@ -33,9 +33,15 @@ func TestDrainSafetyCapsTheListAndKeepsTheCommentUnderTheLimit(t *testing.T) {
 			_, dir := runRollout(t, manyHAWorkloads(tc.count), flateResult{stdout: "[]"})
 			comment := readFile(t, filepath.Join(dir, "comment.md"))
 			full := readFile(t, filepath.Join(dir, "report-full.md"))
-			require.LessOrEqual(t, len(comment), 65536)
+			require.LessOrEqual(t, len(comment), 60000)
 			require.Equal(t, tc.comment, strings.Count(drainSection(t, comment), "and no PodDisruptionBudget"))
-			require.Contains(t, drainSection(t, comment), fmt.Sprintf("and %d more in the full report", tc.count-tc.comment))
+			section := drainSection(t, comment)
+			if tc.comment == 0 {
+				require.Contains(t, section, fmt.Sprintf("### Drain safety\n\n%d workloads have no PodDisruptionBudget. The full report lists %d.\n", tc.count, tc.full))
+				require.NotContains(t, section, "\n\n\n")
+			} else {
+				require.Contains(t, section, fmt.Sprintf("and %d more in the full report", tc.count-tc.comment))
+			}
 			require.Equal(t, tc.full, strings.Count(drainSection(t, full), "and no PodDisruptionBudget"))
 			require.Contains(t, drainSection(t, full), fmt.Sprintf("and %d more\n", tc.count-tc.full))
 			require.Contains(t, readFile(t, filepath.Join(dir, "changes.json")), fmt.Sprintf(`"omittedMissingPodDisruptionBudget":%d`, tc.count-tc.full))

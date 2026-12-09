@@ -157,12 +157,25 @@ func renderDrain(r report, limit int) string {
 		if len(drain.MissingPDB) == 0 {
 			out.WriteString("Every changed or new workload with more than one replica has a PodDisruptionBudget.\n")
 		}
-		if remaining := len(drain.MissingPDB) - len(shown) + drain.Omitted; remaining > 0 {
-			if len(shown) < len(drain.MissingPDB) {
-				fmt.Fprintf(&out, "\nand %d more in the full report\n", remaining)
-			} else {
-				fmt.Fprintf(&out, "\nand %d more\n", remaining)
+		total := len(drain.MissingPDB) + drain.Omitted
+		switch remaining := total - len(shown); {
+		case remaining == 0:
+		case len(shown) == 0:
+			// No entry fits. Say how many workloads are missing a
+			// PodDisruptionBudget and how many the full report lists.
+			noun, verb := "workloads", "have"
+			if total == 1 {
+				noun, verb = "workload", "has"
 			}
+			fmt.Fprintf(&out, "%d %s %s no PodDisruptionBudget.", total, noun, verb)
+			if len(drain.MissingPDB) < total {
+				fmt.Fprintf(&out, " The full report lists %d.", len(drain.MissingPDB))
+			}
+			out.WriteByte('\n')
+		case len(shown) < len(drain.MissingPDB):
+			fmt.Fprintf(&out, "\nand %d more in the full report\n", remaining)
+		default:
+			fmt.Fprintf(&out, "\nand %d more\n", remaining)
 		}
 		out.WriteByte('\n')
 	}

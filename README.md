@@ -57,9 +57,10 @@ are limited in the comment and may be shortened further to fit. Warnings and
 live checks are always included. When the posted summary is over the budget,
 the summary table in `comment.md` keeps the most rows that fit and ends with a
 "+N more in the full report" line. `report-full.md` and `changes.json` keep
-every row. If the summary without table rows is still over the budget,
-`comment.md` contains the complete summary and a notice and can exceed the
-budget. Long rendering logs keep their first and last lines in `comment.md`, with a marker for the omitted lines.
+every row. Validation findings get room before table rows, so the table can
+also lose rows to make room for findings. If the summary without table rows is
+still over the budget, `comment.md` keeps no table rows and a notice, and can
+exceed the budget. Long rendering logs keep their first and last lines in `comment.md`, with a marker for the omitted lines.
 `report-full.md` keeps every diff and the full rendering log. Pass the URL of
 the uploaded report artifact with `--report-url` to link to it from truncation
 notices.
@@ -321,7 +322,10 @@ they get their own "Drain safety" note, separate from rollout impact.
   read, and lists nothing. If no rollout check needed the lookup, the run
   stays `ok` instead of becoming `partial`.
 - The posted comment lists up to 20 workloads and the full report and
-  `changes.json` up to 200, followed by an "and N more" line.
+  `changes.json` up to 200, followed by an "and N more" line. When the comment
+  has no room for a drain entry, it says how many workloads have no
+  PodDisruptionBudget and, when the full report is capped, how many the full
+  report lists.
   `omittedMissingPodDisruptionBudget` in `changes.json` counts the entries
   past 200.
 - Drain safety warnings do not fail the run.
