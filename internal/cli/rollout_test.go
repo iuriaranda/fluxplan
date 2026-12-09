@@ -310,7 +310,7 @@ func TestRolloutLookupsAndSupply(t *testing.T) {
 		calls      int
 	}{
 		{"workload", rolloutDiff(rolloutRow("Deployment", "api", "changed", old, next)), []string{"--base", "main"}, 1},
-		{"replicas only", rolloutDiff(rolloutRow("Deployment", "api", "changed", old, strings.Replace(old, `"spec":{`, `"spec":{"replicas":3,`, 1))), []string{"--base", "main"}, 0},
+		{"replicas only", rolloutDiff(rolloutRow("Deployment", "api", "changed", old, strings.Replace(old, `"spec":{`, `"spec":{"replicas":3,`, 1))), []string{"--base", "main"}, 1},
 		{"deleted only", rolloutDiff(rolloutRow("Deployment", "api", "removed", old, "null")), []string{"--base", "main"}, 1},
 		{"new", rolloutDiff(rolloutRow("Deployment", "api", "added", "null", next)), []string{"--base", "main"}, 1},
 		{"on delete", rolloutDiff(rolloutRow("DaemonSet", "api", "changed", strings.Replace(old, `"spec":{`, `"spec":{"updateStrategy":{"type":"OnDelete"},`, 1), strings.Replace(next, `"spec":{`, `"spec":{"updateStrategy":{"type":"OnDelete"},`, 1))), []string{"--base", "main"}, 1},
@@ -322,7 +322,7 @@ func TestRolloutLookupsAndSupply(t *testing.T) {
 			code, outputs := runPlaceholder(t, repo, fake, tc.flags...)
 			require.Zero(t, code, outputs[0])
 			argv := readFile(t, fake.argv)
-			lookup := "build\n-p\n" + repo + "\n--only-kinds=PersistentVolumeClaim,Kustomization,HelmRelease\n-o\njson\n--no-progress\n"
+			lookup := "build\n-p\n" + repo + "\n--only-kinds=PersistentVolumeClaim,Kustomization,HelmRelease,PodDisruptionBudget\n-o\njson\n--no-progress\n"
 			require.Equal(t, tc.calls, strings.Count(argv, lookup))
 			if tc.calls > 0 {
 				_, supplies, found := strings.Cut(argv, "--supply\n")

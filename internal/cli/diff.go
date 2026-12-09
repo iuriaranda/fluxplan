@@ -94,6 +94,7 @@ type report struct {
 	Placeholders   []placeholderRef  `json:"placeholders,omitempty"`
 	Rollout        *rolloutReport    `json:"rollout,omitempty"`
 	RolloutWarning string            `json:"rolloutWarning,omitempty"`
+	Drain          *drainReport      `json:"drainSafety,omitempty"`
 	SecretWarning  string            `json:"secretWarning,omitempty"`
 	Validation     *validationReport `json:"validation,omitempty"`
 
