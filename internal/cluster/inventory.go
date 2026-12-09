@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
@@ -20,10 +21,19 @@ type ObjectRef struct {
 
 // Inventory is the list of objects that one Flux Kustomization or HelmRelease
 // applied. Unreadable counts entries whose id could not be parsed.
+//
+// Recorded is false when the object has no status.inventory: a Kustomization
+// that has not reconciled, or a HelmRelease that has not installed, upgraded or
+// rolled back under Flux 2.8 or later. Its Objects are then empty because
+// nothing is known, not because nothing was applied. Prune is the spec.prune
+// of a Kustomization, nil when the spec does not say, and Suspend is spec.suspend.
 type Inventory struct {
 	Kind, Namespace, Name string
 	Objects               []ObjectRef
 	Unreadable            int
+	Recorded              bool
+	Prune                 *bool
+	Suspend               bool
 }
 
 const inventoryPageSize = 500
@@ -99,7 +109,15 @@ func (c *Client) inventoriesOf(ctx context.Context, gvk schema.GroupVersionKind)
 		for i := range page.Items {
 			item := &page.Items[i]
 			inventory := Inventory{Kind: gvk.Kind, Namespace: item.GetNamespace(), Name: item.GetName()}
-			entries, _, _ := nestedSlice(item.Object, "status", "inventory", "entries")
+			_, inventory.Recorded, _ = unstructured.NestedFieldNoCopy(item.Object, "status", "inventory")
+			if prune, found, err := unstructured.NestedBool(item.Object, "spec", "prune"); found && err == nil {
+				inventory.Prune = &prune
+			}
+			inventory.Suspend, _, _ = unstructured.NestedBool(item.Object, "spec", "suspend")
+			entries, _, err := unstructured.NestedSlice(item.Object, "status", "inventory", "entries")
+			if err != nil {
+				inventory.Unreadable++
+			}
 			for _, entry := range entries {
 				fields, _ := entry.(map[string]any)
 				id, _ := fields["id"].(string)
@@ -118,17 +136,4 @@ func (c *Client) inventoriesOf(ctx context.Context, gvk schema.GroupVersionKind)
 		}
 		options.Continue = page.GetContinue()
 	}
-}
-
-func nestedSlice(object map[string]any, path ...string) ([]any, bool, error) {
-	var current any = object
-	for _, key := range path {
-		fields, ok := current.(map[string]any)
-		if !ok {
-			return nil, false, nil
-		}
-		current = fields[key]
-	}
-	list, ok := current.([]any)
-	return list, ok, nil
 }

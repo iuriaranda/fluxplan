@@ -54,7 +54,7 @@ func TestInventoriesReadsKustomizationAndHelmReleaseInventoriesAcrossPages(t *te
 		func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Query().Get("continue") == "" {
 				_, _ = io.WriteString(w, `{"apiVersion":"v1","kind":"List","metadata":{"continue":"page2"},"items":[{"metadata":{"name":"apps","namespace":"flux-system"},
- "spec":{"decryption":{"secretRef":{"name":"sops"}}},
+ "spec":{"prune":false,"suspend":true,"decryption":{"secretRef":{"name":"sops"}}},
  "status":{"inventory":{"entries":[{"id":"fixture_settings__ConfigMap","v":"v1"},{"id":"_fixture__Namespace","v":"v1"}]}}}]}`)
 				return
 			}
@@ -65,15 +65,16 @@ func TestInventoriesReadsKustomizationAndHelmReleaseInventoriesAcrossPages(t *te
  "status":{"inventory":{"entries":[{"id":"fixture_chart-cm__Secret","v":"v1"}]}}}]}`)
 		})
 
+	no := false
 	got, err := client.Inventories(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, []cluster.Inventory{
-		{Kind: "Kustomization", Namespace: "flux-system", Name: "apps", Objects: []cluster.ObjectRef{
+		{Kind: "Kustomization", Namespace: "flux-system", Name: "apps", Recorded: true, Prune: &no, Suspend: true, Objects: []cluster.ObjectRef{
 			{Kind: "ConfigMap", Namespace: "fixture", Name: "settings", Version: "v1"},
 			{Kind: "Namespace", Name: "fixture", Version: "v1"},
 		}},
 		{Kind: "Kustomization", Namespace: "flux-system", Name: "empty"},
-		{Kind: "HelmRelease", Namespace: "fixture", Name: "chart", Objects: []cluster.ObjectRef{
+		{Kind: "HelmRelease", Namespace: "fixture", Name: "chart", Recorded: true, Objects: []cluster.ObjectRef{
 			{Kind: "Secret", Namespace: "fixture", Name: "chart-cm", Version: "v1"},
 		}},
 	}, got)
@@ -134,4 +135,26 @@ func TestInventoriesReasonNeverCarriesTheServerMessage(t *testing.T) {
 	require.Error(t, err)
 	require.Equal(t, "forbidden", cluster.Reason(err))
 	require.False(t, strings.Contains(cluster.Reason(err), "canary"))
+}
+
+func TestInventoriesTellAnEmptyInventoryFromNoInventory(t *testing.T) {
+	client, _ := inventoryServer(t,
+		func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"apiVersion":"v1","kind":"List","items":[
+ {"metadata":{"name":"empty","namespace":"flux-system"},"spec":{"prune":true},"status":{"inventory":{"entries":[]}}},
+ {"metadata":{"name":"fresh","namespace":"flux-system"},"spec":{"prune":true},"status":{}},
+ {"metadata":{"name":"odd","namespace":"flux-system"},"status":{"inventory":{"entries":"nonsense"}}}]}`)
+		},
+		func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"apiVersion":"v1","kind":"List","items":[]}`)
+		})
+	got, err := client.Inventories(t.Context())
+	require.NoError(t, err)
+	require.Len(t, got, 3)
+	yes := true
+	require.Equal(t, cluster.Inventory{Kind: "Kustomization", Namespace: "flux-system", Name: "empty", Recorded: true, Prune: &yes}, got[0])
+	require.False(t, got[1].Recorded, "a Kustomization that has not reconciled has no inventory")
+	require.Equal(t, 1, got[2].Unreadable, "an entries field that is not a list cannot be read")
+	require.True(t, got[2].Recorded)
+	require.Nil(t, got[2].Prune, "a spec without prune says nothing")
 }
