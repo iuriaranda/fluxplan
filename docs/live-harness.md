@@ -11,8 +11,9 @@ requests.
 - A kind cluster named `fluxplan-live`, from a node image pinned by digest in
   `scripts/live-harness.sh`.
 - A local OCI registry container on the kind network, also pinned by digest.
-- Flux's source-controller and kustomize-controller, at the version of the
-  pinned Flux CLI.
+- Flux's source-controller, kustomize-controller and helm-controller, at the
+  version of the pinned Flux CLI. helm-controller is there for its CRDs; no
+  HelmRelease is reconciled.
 - The fixture repository: `test/live/testdata/fixture/base` is committed to a
   fresh git repository, pushed to the registry with `flux push artifact` and
   the revision `main@sha1:<commit>`, and reconciled by the `apps`
@@ -20,7 +21,10 @@ requests.
   ConfigMap and a Deployment with zero replicas. After Flux is ready, the
   harness scales the Deployment to two replicas as a HorizontalPodAutoscaler
   would, so a field manager other than `kustomize-controller` owns
-  `spec.replicas`.
+  `spec.replicas`. The seed also applies one ConfigMap for each of three
+  HelmReleases (`test/live/testdata/helm`), as helm-controller would leave
+  them: server-side apply, client-side apply, and another manager so that the
+  method cannot be told.
 - The test identity from `test/live/testdata/identity.yaml`: the service
   account `fluxplan-live/fluxplan-ci`. It can get, list and watch common
   resources and Flux objects, and create and patch some of them for
@@ -77,7 +81,8 @@ The harness only uses a work directory that it created, which it marks with a
 `.fluxplan-live-harness` file. It refuses a `LIVE_WORKDIR` that already exists
 without that marker, and `down` never deletes such a directory. Trailing
 slashes are dropped from `LIVE_WORKDIR` and a symlink is refused, so
-`<symlink>/` is no way around the check. `seed` clears only a marked work
+`<symlink>/` is no way around the check. A final `.` or `..` is refused, because
+`<symlink>/.` is not itself a symlink. `seed` clears only a marked work
 directory, and `all` checks the work directory and the tool versions before it
 sets up the cleanup that runs `down`, so a refused run never deletes a cluster
 that `LIVE_KEEP=1` kept.

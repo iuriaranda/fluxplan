@@ -45,14 +45,14 @@ func renderReport(r report, limits commentLimits) (posted, full string) {
 			for _, row := range r.Changes {
 				name := inlineCode(resourceName(row.Namespace, row.Name))
 				fmt.Fprintf(&out, "| %s | %s | %s | %s | %s |\n",
-					actionLabel(row.Action), cell(plain(row.Kind)), cell(name), cell(plain(row.Owner.label())), cell(plain(row.WhatChanged)))
+					actionLabel(row.Action), cell(plain(row.Kind)), cell(name), cell(plain(row.Owner.heading())), cell(plain(row.WhatChanged)))
 			}
 		}
 		if len(r.Changes) == 0 {
 			if liveWithoutBase(r) {
 				out.WriteString("No created or changed objects. Deletions are not shown, so this is not a statement that nothing will be pruned.\n")
 			} else if r.LiveDiff != nil {
-				out.WriteString("No changes. The cluster already matches the rendered objects, and the base comparison has no deletions or HelmRelease changes.\n")
+				out.WriteString("No changes. The cluster already matches the rendered objects, and the base comparison has no deletions.\n")
 			} else {
 				out.WriteString("No rendered changes. Kustomizations and HelmReleases render the same as the base branch.\n")
 			}
@@ -74,7 +74,7 @@ func renderReport(r report, limits commentLimits) (posted, full string) {
 				continue
 			}
 			var header strings.Builder
-			label := row.Owner.label()
+			label := row.Owner.heading()
 			if len(details) == 0 || label != lastOwner {
 				fmt.Fprintf(&header, "\n#### %s\n", plain(label))
 				lastOwner = label
@@ -101,12 +101,9 @@ func writeDiffHeader(out *strings.Builder, r report) {
 	} else {
 		fmt.Fprintf(out, "Live diff against the cluster at %s.", inlineCode(r.Live.host))
 		if r.Base != "" {
-			fmt.Fprintf(out, " Deletions, Secret rows and HelmRelease-owned objects come from the offline comparison with base %s.", inlineCode(r.Base))
+			fmt.Fprintf(out, " Deletions and Secret rows come from the offline comparison with base %s.", inlineCode(r.Base))
 		} else {
 			out.WriteString(" Deletions are not shown until live deletions land: pass `--base` (or FLUXPLAN_BASE) to list them from the base comparison.")
-			if r.LiveDiff.HelmRelease > 0 {
-				fmt.Fprintf(out, " HelmRelease-owned objects not compared live yet: %d.", r.LiveDiff.HelmRelease)
-			}
 		}
 		out.WriteString("\n\n")
 	}

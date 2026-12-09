@@ -158,28 +158,53 @@ live diff for objects that a Kustomization owns. Capacity and live rollout
 facts are pending.
 
 The live diff renders the head with flate, then sends each rendered object to
-the API server as a server-side dry-run apply with `force=true` and the field
-manager `kustomize-controller`. It diffs the object that comes back, which
-carries the server's defaults, against the live object. A field that another
-manager owns, such as `spec.replicas` under a HorizontalPodAutoscaler, takes the
-rendered value and does not cause a conflict. Secrets are never sent. Role,
-ClusterRole, RoleBinding and ClusterRoleBinding objects are counted but not
-sent, because a dry run of them needs `escalate` and `bind`. Admission policy
-objects are counted but not sent. HelmRelease-owned objects are not compared
-live yet.
+the API server as a server-side dry-run apply with `force=true` and diffs the
+object that comes back, which carries the server's defaults, against the live
+object. Objects of a Kustomization apply as the field manager
+`kustomize-controller`. A field that another manager owns, such as
+`spec.replicas` under a HorizontalPodAutoscaler, takes the rendered value and
+does not cause a conflict. Objects of a HelmRelease apply as `helm-controller`.
+Secrets are never sent. Role, ClusterRole, RoleBinding and ClusterRoleBinding
+objects are counted but not sent, because a dry run of them needs `escalate`
+and `bind`. Admission policy objects are counted but not sent.
+
+A HelmRelease that helm-controller applies server-side gets an exact diff. One
+that applies client-side cannot be reproduced, because Helm's three-way merge
+needs the previous release manifest, which is in a Secret that the CI identity
+cannot read. fluxplan infers the method from the live objects' managed fields:
+an `Apply` entry for `helm-controller` means server-side and an `Update` entry
+means client-side. For a client-side release, or when the method cannot be
+determined, a field that the chart removed can still be live and show as
+unchanged. Those rows are marked `(approximate)` next to the HelmRelease in the
+summary and the drill-down. A release with no live objects is all created rows
+and is exact, but one whose live objects could not be read is `unknown`. A
+rendered HelmRelease with `spec.upgrade.serverSideApply: disabled` is
+client-side, whatever the managed fields say, because helm-controller reads the
+last release's method only for `auto`. fluxplan copies the metadata that Helm
+adds to every object it applies (the `meta.helm.sh/release-name` and
+`meta.helm.sh/release-namespace` annotations and the
+`app.kubernetes.io/managed-by` label) from the live object into the dry-run
+object, since flate's render has none of it and a server-side apply would
+otherwise show it as removed. One warning line names the approximate releases
+that have rows, at most five, and the rest are counted.
+
+Helm hook objects (`helm.sh/hook`) are not compared and are counted: flate gives
+them no owner labels, helm-controller does not apply them, and Helm usually
+deletes them after they run, so a comparison would list them as created on
+every run. The report says "Helm hooks not compared: N".
 
 Objects that Flux does not apply are counted and not compared:
 `kustomize.toolkit.fluxcd.io/ssa: Ignore`, `ssa: IfNotPresent` on an object that
 already exists, and `kustomize.toolkit.fluxcd.io/reconcile: disabled`, each as an
 annotation or a label. An object marked `IfNotPresent` that is missing is still
-a created row.
+a created row. These markers do not apply to HelmRelease-owned objects.
 
 Without `--base`, the live diff does not show deletions, and the report says so
 instead of counting zero. Live deletions come with the Flux inventory work. With
-`--base`, deletions, Secret rows and HelmRelease-owned objects come from the
-offline comparison. An object that the head moves to another Kustomization is
-not a deletion, so the base comparison's deleted row is dropped when the head
-still renders it. Each row in `changes.json` has a `source` of `live` or `base`.
+`--base`, deletions and Secret rows come from the offline comparison. An object
+that the head moves to another Kustomization is not a deletion, so the base
+comparison's deleted row is dropped when the head still renders it. Each row in
+`changes.json` has a `source` of `live` or `base`.
 
 An object that cannot be compared, for example because the cluster refuses the
 dry run, is listed with a fixed reason and sets `status` to `partial`. The CI

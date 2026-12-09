@@ -30,6 +30,12 @@ work=${LIVE_WORKDIR:-${TMPDIR:-/tmp}/fluxplan-live}
 # A trailing slash makes the shell follow a symlink in a -L test, so drop it.
 # "/" becomes empty, which check_work refuses.
 work=${work%"${work##*[!/]}"}
+# A final "." or ".." names a directory that the -L test does not see through,
+# so link/. would pass as a plain directory. Refuse it rather than resolve it.
+work_unsafe=""
+case "$work" in
+  . | .. | */. | */..) work_unsafe=1 ;;
+esac
 admin="$work/admin.kubeconfig"
 reader="$work/reader.kubeconfig"
 marker=".fluxplan-live-harness"
@@ -38,6 +44,10 @@ summary=""
 # The harness only uses a work directory it created, marked by a file, so
 # down never deletes something else, such as LIVE_WORKDIR=$HOME.
 check_work() {
+  if [ -n "$work_unsafe" ]; then
+    log "refusing work directory $work: it ends in . or .. (set LIVE_WORKDIR to a new directory)"
+    return 1
+  fi
   if [ -z "$work" ]; then
     log "refusing an empty work directory (set LIVE_WORKDIR to a new directory)"
     return 1
@@ -81,7 +91,7 @@ up() {
   claim_work
   kind create cluster --name "$cluster" --image "$KIND_NODE_IMAGE" --kubeconfig "$admin" --wait 120s
   docker run -d --restart=always --name "$registry" --network kind -p "127.0.0.1:$registry_port:5000" "$REGISTRY_IMAGE" >/dev/null
-  flux install --kubeconfig "$admin" --components=source-controller,kustomize-controller
+  flux install --kubeconfig "$admin" --components=source-controller,kustomize-controller,helm-controller
   kubectl --kubeconfig "$admin" apply -f - < "$testdata/identity.yaml"
   write_reader_kubeconfig
 }
@@ -121,7 +131,7 @@ KUBECONFIG
 seed() {
   local repo="$work/fixture" sha address
   # Only the harness's own work directory may be cleared.
-  if [ ! -f "$work/$marker" ] || [ -L "$work" ]; then
+  if [ -n "$work_unsafe" ] || [ ! -f "$work/$marker" ] || [ -L "$work" ]; then
     log "refusing to seed in $work: it was not created by the harness (run the up phase first)"
     return 1
   fi
@@ -142,6 +152,12 @@ seed() {
   # Scale the Deployment as a HorizontalPodAutoscaler would, so that a field
   # manager other than kustomize-controller owns spec.replicas.
   kubectl --kubeconfig "$admin" -n fixture scale deployment/web --replicas=2
+  # Objects of three HelmReleases, as helm-controller would leave them: server
+  # side apply (an Apply entry), client-side apply (an Update entry) and a
+  # method that cannot be told (another manager). The harness has no chart.
+  kubectl --kubeconfig "$admin" apply --server-side --field-manager=helm-controller -f "$testdata/helm/ssa.yaml"
+  kubectl --kubeconfig "$admin" apply --field-manager=helm-controller -f "$testdata/helm/csa.yaml"
+  kubectl --kubeconfig "$admin" apply --server-side --field-manager=other-tool -f "$testdata/helm/unknown.yaml"
   echo "main@sha1:$sha" > "$work/base-revision"
 }
 
@@ -153,9 +169,9 @@ run_tests() {
 down() {
   kind delete cluster --name "$cluster" || true
   docker rm -f "$registry" >/dev/null 2>&1 || true
-  if [ -d "$work" ] && [ -f "$work/$marker" ] && [ ! -L "$work" ]; then
+  if [ -z "$work_unsafe" ] && [ -d "$work" ] && [ -f "$work/$marker" ] && [ ! -L "$work" ]; then
     rm -rf -- "$work"
-  elif [ -e "$work" ] || [ -L "$work" ]; then
+  elif [ -n "$work_unsafe" ] || [ -e "$work" ] || [ -L "$work" ]; then
     log "refusing to delete work directory $work: it was not created by the harness (set LIVE_WORKDIR to a new directory)"
     return 1
   fi
