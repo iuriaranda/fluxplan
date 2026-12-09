@@ -97,6 +97,34 @@ with a local mirror directory or a kubeconform schema path template. Custom
 locations replace both pinned catalogs. Repeating `--schema-location` sets
 the entire list and overrides `FLUXPLAN_SCHEMA_LOCATIONS`.
 
+### Schemas from the cluster
+
+When the live probe succeeds (`live-status` is `ok`) and the render has at least
+one document, custom resources are validated against the CRDs of the cluster,
+not against `datreeio/CRDs-catalog`. fluxplan lists
+`GET /apis/apiextensions.k8s.io/v1/customresourcedefinitions` in pages of 100
+through the guarded transport, so the identity needs `get` and `list` on
+`customresourcedefinitions` in `apiextensions.k8s.io`. It converts the
+`openAPIV3Schema` of every CRD version to a draft 7 JSON Schema, writes the
+result to a private temporary directory, and removes it after the run. The
+conversion turns `nullable` into a `null` type and keeps
+`x-kubernetes-int-or-string` as "integer or string". It drops the other
+`x-kubernetes-*` keys, so CEL `x-kubernetes-validations` are not evaluated.
+
+The cluster's schemas come first. Without `--schema-location`, the pinned
+`yannh/kubernetes-json-schema` catalog still covers the built-in kinds. With
+`--schema-location`, your locations follow the cluster's schemas. A CRD version
+that cannot be converted is counted in the report and in
+`validation.clusterSchemas.unconvertible` in `changes.json`, with its CRD name,
+version and a fixed reason (at most 50 are listed). Its kind then falls to the
+next location, or is skipped as "no schema". A CRD that the same change adds has
+no schema until it is installed.
+
+If the CRDs cannot be listed, for example because the identity lacks `list`,
+validation keeps the pinned catalogs and the report says why
+(`validation.clusterSchemas.unavailable`). Offline mode and the auto-mode
+fallback validate as before.
+
 fluxplan downloads remote schemas itself and gives kubeconform a local copy.
 A resource whose kind, API group or version is not a plain name is invalid,
 with the fixed message "resource kind/apiVersion is not a plain name". The

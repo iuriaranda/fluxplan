@@ -204,6 +204,9 @@ func checkRender(binary, path string, restrictEgress bool, env []string, stderr 
 			}
 		}
 	}
+	if result.Live.crds != nil {
+		validation.clusterSchemas = clusterSchemaLoader(result.Live.crds)
+	}
 	checked, diagnostics, err := runValidationBuild(binary, path, restrictEgress, env, supply.files, validation)
 	if errors.As(err, &exitErr) {
 		result.Status = "failed"
