@@ -1,0 +1,142 @@
+//go:build live
+
+// Package live_test runs against the kind cluster that scripts/live-harness.sh
+// creates and seeds. Run the harness with: bash scripts/live-harness.sh
+package live_test
+
+import (
+	"os"
+	"testing"
+	"time"
+
+	"github.com/iuriaranda/fluxplan/internal/cluster"
+	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	applycorev1 "k8s.io/client-go/applyconfigurations/core/v1"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/clientcmd"
+)
+
+const (
+	fixtureNamespace = "fixture"
+	fixtureConfigMap = "settings"
+	fieldManager     = "kustomize-controller"
+	// policyMessage is the denial message of the admission policy in testdata/identity.yaml.
+	policyMessage = "the fluxplan CI identity may only send dry-run requests"
+)
+
+// readerKubeconfig is the test identity's kubeconfig written by the harness.
+func readerKubeconfig(t *testing.T) string {
+	t.Helper()
+	path := os.Getenv("FLUXPLAN_LIVE_KUBECONFIG")
+	require.NotEmpty(t, path, "FLUXPLAN_LIVE_KUBECONFIG is not set; run bash scripts/live-harness.sh")
+	return path
+}
+
+// guarded returns a client whose transport goes through fluxplan's dry-run-only guard.
+func guarded(t *testing.T) (*kubernetes.Clientset, *rest.Config) {
+	t.Helper()
+	config, _, err := cluster.NewConfig(readerKubeconfig(t), 30*time.Second)
+	require.NoError(t, err)
+	client, err := kubernetes.NewForConfig(config)
+	require.NoError(t, err)
+	return client, config
+}
+
+// unguarded returns a client for the same identity without fluxplan's guard,
+// so a write reaches the cluster and the cluster's own denial can be observed.
+func unguarded(t *testing.T) *kubernetes.Clientset {
+	t.Helper()
+	config, err := clientcmd.BuildConfigFromFlags("", readerKubeconfig(t))
+	require.NoError(t, err)
+	client, err := kubernetes.NewForConfig(config)
+	require.NoError(t, err)
+	return client
+}
+
+func settings(mode string) *applycorev1.ConfigMapApplyConfiguration {
+	return applycorev1.ConfigMap(fixtureConfigMap, fixtureNamespace).WithData(map[string]string{"mode": mode})
+}
+
+// readBase reads the seeded ConfigMap through the guard.
+func readBase(t *testing.T, client *kubernetes.Clientset) *corev1.ConfigMap {
+	t.Helper()
+	cm, err := client.CoreV1().ConfigMaps(fixtureNamespace).Get(t.Context(), fixtureConfigMap, metav1.GetOptions{})
+	require.NoError(t, err)
+	return cm
+}
+
+func TestLiveReadsTheSeededBaseThroughTheGuard(t *testing.T) {
+	client, _ := guarded(t)
+	cm := readBase(t, client)
+	require.Equal(t, "base", cm.Data["mode"])
+	require.Equal(t, "apps", cm.Labels["kustomize.toolkit.fluxcd.io/name"], "Flux must have applied the fixture")
+}
+
+func TestLiveFluxInventoryListsTheBase(t *testing.T) {
+	_, config := guarded(t)
+	client, err := dynamic.NewForConfig(config)
+	require.NoError(t, err)
+	kustomizations := schema.GroupVersionResource{Group: "kustomize.toolkit.fluxcd.io", Version: "v1", Resource: "kustomizations"}
+	ks, err := client.Resource(kustomizations).Namespace("flux-system").Get(t.Context(), "apps", metav1.GetOptions{})
+	require.NoError(t, err)
+
+	revision, _, err := unstructured.NestedString(ks.Object, "status", "lastAppliedRevision")
+	require.NoError(t, err)
+	want := os.Getenv("FLUXPLAN_LIVE_BASE_REVISION")
+	require.NotEmpty(t, want)
+	require.Contains(t, revision, want[len("main@sha1:"):], "Flux must have applied the base commit")
+
+	entries, _, err := unstructured.NestedSlice(ks.Object, "status", "inventory", "entries")
+	require.NoError(t, err)
+	var ids []string
+	for _, entry := range entries {
+		id, _ := entry.(map[string]any)["id"].(string)
+		ids = append(ids, id)
+	}
+	require.ElementsMatch(t, []string{"_fixture__Namespace", "fixture_settings__ConfigMap"}, ids)
+}
+
+func TestLiveDryRunApplyThroughTheGuard(t *testing.T) {
+	client, _ := guarded(t)
+	result, err := client.CoreV1().ConfigMaps(fixtureNamespace).Apply(t.Context(), settings("head"),
+		metav1.ApplyOptions{FieldManager: fieldManager, Force: true, DryRun: []string{metav1.DryRunAll}})
+	require.NoError(t, err)
+	require.Equal(t, "head", result.Data["mode"], "the dry run returns the object the server would store")
+	require.Equal(t, "base", readBase(t, client).Data["mode"], "a dry run must not change the live object")
+}
+
+func TestLiveWriteIsDeniedForTheTestIdentity(t *testing.T) {
+	client, _ := guarded(t)
+	apply := metav1.ApplyOptions{FieldManager: fieldManager, Force: true}
+
+	t.Run("blocked by the guard", func(t *testing.T) {
+		_, err := client.CoreV1().ConfigMaps(fixtureNamespace).Apply(t.Context(), settings("written"), apply)
+		require.ErrorIs(t, err, cluster.ErrBlocked)
+		_, err = client.CoreV1().Secrets(fixtureNamespace).List(t.Context(), metav1.ListOptions{})
+		require.ErrorIs(t, err, cluster.ErrBlocked)
+	})
+
+	t.Run("denied by the cluster", func(t *testing.T) {
+		raw := unguarded(t)
+		_, err := raw.CoreV1().ConfigMaps(fixtureNamespace).Apply(t.Context(), settings("written"), apply)
+		require.True(t, apierrors.IsForbidden(err), "apply: want Forbidden, got %v", err)
+		require.ErrorContains(t, err, policyMessage, "the dry-run-only policy must deny the apply")
+		_, err = raw.CoreV1().ConfigMaps(fixtureNamespace).Create(t.Context(),
+			&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "written"}}, metav1.CreateOptions{})
+		require.True(t, apierrors.IsForbidden(err), "create: want Forbidden, got %v", err)
+		require.ErrorContains(t, err, policyMessage, "the dry-run-only policy must deny the create")
+		err = raw.CoreV1().ConfigMaps(fixtureNamespace).Delete(t.Context(), fixtureConfigMap, metav1.DeleteOptions{})
+		require.True(t, apierrors.IsForbidden(err), "delete: want Forbidden, got %v", err)
+		_, err = raw.CoreV1().Secrets(fixtureNamespace).List(t.Context(), metav1.ListOptions{})
+		require.True(t, apierrors.IsForbidden(err), "secrets: want Forbidden, got %v", err)
+	})
+
+	require.Equal(t, "base", readBase(t, client).Data["mode"], "no write may change the live object")
+}
