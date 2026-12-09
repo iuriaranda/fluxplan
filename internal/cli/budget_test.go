@@ -345,3 +345,30 @@ func TestFailureLogOfOneLongLineKeepsItsEnd(t *testing.T) {
 		})
 	}
 }
+
+func TestFailureLogKeepsTheEndWhenNoTailLineFits(t *testing.T) {
+	log := "short first\n" + strings.Repeat("y", 3000) + " error: real cause\n"
+	comment, full := failureComment(t, log, 400)
+	require.LessOrEqual(t, len(comment), 400)
+	require.Contains(t, comment, "error: real cause\n```\n")
+	requireBalancedFences(t, comment)
+	require.Contains(t, full, log)
+}
+
+func TestFailureLogBudgetCountsReplacedInvalidBytes(t *testing.T) {
+	t.Run("head and tail", func(t *testing.T) {
+		log := "first error\n" + strings.Repeat("\xff\xff\xff\xff\xff\xff\xff\xff\n", 300) + "last error\n"
+		comment, _ := failureComment(t, log, 1000)
+		require.LessOrEqual(t, len(comment), 1000)
+		require.Contains(t, comment, "first error\n")
+		require.Contains(t, comment, "last error\n```\n")
+		require.True(t, utf8.ValidString(comment))
+	})
+	t.Run("one long line", func(t *testing.T) {
+		log := strings.Repeat("\xff", 4000) + " error: cause\n"
+		comment, _ := failureComment(t, log, 600)
+		require.LessOrEqual(t, len(comment), 600)
+		require.Contains(t, comment, "error: cause\n```\n")
+		require.True(t, utf8.ValidString(comment))
+	})
+}

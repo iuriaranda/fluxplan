@@ -145,28 +145,21 @@ func TestLiveWriteIsDeniedForTheTestIdentity(t *testing.T) {
 	t.Run("denied by the cluster", func(t *testing.T) {
 		raw := unguarded(t)
 		// If a write is unexpectedly accepted, remove what it left behind
-		// through the harness's admin kubeconfig.
+		// through the harness's admin kubeconfig, once that file is shown to
+		// name the reader's own loopback server.
+		accepted := false
 		t.Cleanup(func() {
-			config, err := clientcmd.BuildConfigFromFlags("", adminKubeconfig(t))
-			if err != nil {
-				t.Errorf("cleanup: %v", err)
-				return
-			}
-			admin, err := kubernetes.NewForConfig(config)
-			if err != nil {
-				t.Errorf("cleanup: %v", err)
-				return
-			}
-			err = admin.CoreV1().ConfigMaps(fixtureNamespace).Delete(context.Background(), "written", metav1.DeleteOptions{})
-			if err != nil && !apierrors.IsNotFound(err) {
-				t.Errorf("cleanup written: %v", err)
+			if accepted {
+				deleteWritten(t)
 			}
 		})
 		_, err := raw.CoreV1().ConfigMaps(fixtureNamespace).Apply(t.Context(), settings("written"), apply)
+		accepted = accepted || err == nil
 		require.True(t, apierrors.IsForbidden(err), "apply: want Forbidden, got %v", err)
 		require.ErrorContains(t, err, policyMessage, "the dry-run-only policy must deny the apply")
 		_, err = raw.CoreV1().ConfigMaps(fixtureNamespace).Create(t.Context(),
 			&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "written"}}, metav1.CreateOptions{})
+		accepted = accepted || err == nil
 		require.True(t, apierrors.IsForbidden(err), "create: want Forbidden, got %v", err)
 		require.ErrorContains(t, err, policyMessage, "the dry-run-only policy must deny the create")
 		err = raw.CoreV1().ConfigMaps(fixtureNamespace).Delete(t.Context(), fixtureConfigMap, metav1.DeleteOptions{})
@@ -176,4 +169,38 @@ func TestLiveWriteIsDeniedForTheTestIdentity(t *testing.T) {
 	})
 
 	require.Equal(t, "base", readBase(t, client).Data["mode"], "no write may change the live object")
+}
+
+// deleteWritten removes the ConfigMap a test write left behind, but only
+// through an admin kubeconfig whose server is the reader's loopback server.
+func deleteWritten(t *testing.T) {
+	t.Helper()
+	admin, err := loadKubeconfig(adminKubeconfig(t))
+	if err != nil {
+		t.Errorf("cleanup: %v", err)
+		return
+	}
+	reader, err := loadKubeconfig(readerKubeconfig(t))
+	if err != nil {
+		t.Errorf("cleanup: %v", err)
+		return
+	}
+	if err := checkAdminKubeconfig(admin, reader); err != nil {
+		t.Errorf("cleanup refused: %v", err)
+		return
+	}
+	config, err := clientcmd.BuildConfigFromFlags("", adminKubeconfig(t))
+	if err != nil {
+		t.Errorf("cleanup: %v", err)
+		return
+	}
+	client, err := kubernetes.NewForConfig(config)
+	if err != nil {
+		t.Errorf("cleanup: %v", err)
+		return
+	}
+	err = client.CoreV1().ConfigMaps(fixtureNamespace).Delete(context.Background(), "written", metav1.DeleteOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		t.Errorf("cleanup written: %v", err)
+	}
 }

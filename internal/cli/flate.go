@@ -4,7 +4,12 @@ import (
 	"bytes"
 	"os/exec"
 	"strings"
+	"time"
 )
+
+// commandWaitDelay bounds how long a canceled command waits for children that
+// keep its output pipes open.
+var commandWaitDelay = 5 * time.Second
 
 func flateCommand(binary string, env []string, restrictEgress bool, supply []string, args ...string) *exec.Cmd {
 	args = append(args, "--no-progress")
@@ -16,6 +21,7 @@ func flateCommand(binary string, env []string, restrictEgress bool, supply []str
 	}
 	cmd := exec.CommandContext(runContext(), binary, args...)
 	cmd.Env = flateEnv(env)
+	cmd.WaitDelay = commandWaitDelay
 	return cmd
 }
 

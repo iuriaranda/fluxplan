@@ -83,7 +83,7 @@ func TestPlaceholderReport(t *testing.T) {
 	const note = "These inputs could not be read, so each key was rendered as \"placeholder\". Values behind a placeholder are not shown, and changes to them are not reported."
 	for _, markdown := range []string{outputs[0], outputs[2], outputs[3]} {
 		require.Contains(t, markdown, "Render check: passed\n\n### Placeholder inputs\n\n"+note+
-			"\n\n- Secret `flux-system/cluster-config` (1 keys)\n\n### Validation")
+			"\n\n- Secret `flux-system/cluster-config` (1 key)\n\n### Validation")
 		require.Equal(t, 1, strings.Count(markdown, note))
 	}
 	require.JSONEq(t, `{"status":"ok","live":{"status":"offline","reason":"no kubeconfig configured"},"base":"","changes":[],"suppressed":[],"validation":{"checked":0,"skipped":0,"invalid":0},"placeholders":[
@@ -217,7 +217,7 @@ sops: {}
 	require.Equal(t, map[string]any{
 		"apiVersion": "v1", "kind": "ConfigMap",
 		"metadata": map[string]any{"name": "cluster-config", "namespace": "flux-system"},
-		"data":     map[string]any{"HOST": "placeholder", "FILE": "placeholder"},
+		"data":     map[string]any{"HOST": "placeholder", "FILE": "placeholder", "LATER": "placeholder"},
 	}, doc)
 	for _, output := range append(outputs, record) {
 		require.NotContains(t, output, "config-canary")
@@ -233,7 +233,7 @@ func TestPlaceholderReferenceChain(t *testing.T) {
 		flateResult{stderr: "blocked by flux-system/second (not found)\n", code: 1}, flateResult{})
 	code, outputs := runPlaceholder(t, repo, fake)
 	require.Zero(t, code, outputs[0])
-	require.Contains(t, outputs[2], "- Secret `flux-system/cluster-config` (1 keys)\n- ConfigMap `flux-system/second` (1 keys)\n")
+	require.Contains(t, outputs[2], "- Secret `flux-system/cluster-config` (1 key)\n- ConfigMap `flux-system/second` (1 key)\n")
 	record := readFile(t, fake.supplies+".1")
 	decoder := yaml.NewDecoder(strings.NewReader(record))
 	for _, kind := range []string{"Secret", "ConfigMap"} {
@@ -286,7 +286,7 @@ func TestPlaceholderSuppliesOnlySOPSDocuments(t *testing.T) {
 	fake := fakePlaceholderFlate(t, repo, blockedClusterConfig, flateResult{})
 	code, outputs := runPlaceholder(t, repo, fake)
 	require.Zero(t, code, outputs[0])
-	require.Contains(t, outputs[2], "- Secret `flux-system/cluster-config` (1 keys)")
+	require.Contains(t, outputs[2], "- Secret `flux-system/cluster-config` (1 key)")
 	require.NotContains(t, readFile(t, fake.supplies+".0"), "kind: ConfigMap")
 }
 
@@ -346,7 +346,7 @@ func testPlaceholderBaseOnlySupply(t *testing.T, tempInsideCheckout bool) {
 		baseFlateResults{test: blocked, suppliedDiff: &diff})
 	code, outputs := runPlaceholder(t, repo, fake, "--base", "HEAD")
 	require.Zero(t, code, outputs[0])
-	require.Contains(t, outputs[2], "- Secret `flux-system/cluster-config` (1 keys)")
+	require.Contains(t, outputs[2], "- Secret `flux-system/cluster-config` (1 key)")
 	require.NotContains(t, outputs[2], "Secrets could not be listed")
 	argv := readFile(t, fake.argv)
 	rest, found := strings.CutPrefix(argv, "test\n-p\n"+repo+"\n--no-progress\ntest\n-p\n")
@@ -448,8 +448,8 @@ func TestPlaceholderSuppliesBothSOPSKinds(t *testing.T) {
 	fake := fakePlaceholderFlate(t, repo, blockedClusterConfig, flateResult{stderr: blockedClusterConfig, code: 1}, flateResult{})
 	code, outputs := runPlaceholder(t, repo, fake)
 	require.Zero(t, code, outputs[0])
-	require.Contains(t, outputs[2], "- Secret `flux-system/cluster-config` (1 keys)")
-	require.Contains(t, outputs[2], "- ConfigMap `flux-system/cluster-config` (1 keys)")
+	require.Contains(t, outputs[2], "- Secret `flux-system/cluster-config` (1 key)")
+	require.Contains(t, outputs[2], "- ConfigMap `flux-system/cluster-config` (1 key)")
 	record := readFile(t, fake.supplies+".0")
 	require.Contains(t, record, "HOST: placeholder")
 	require.Contains(t, record, "MODE: placeholder")

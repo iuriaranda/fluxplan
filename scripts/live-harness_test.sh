@@ -128,3 +128,52 @@ d="$tmp/ownedrun"
 [ "$(cat "$d/code")" = 0 ] || { cat "$d/out"; fail "owned: expected exit 0"; }
 [ ! -e "$owned" ] || fail "down must delete the work directory the harness created"
 pass "down deletes a work directory the harness created"
+
+# A trailing slash must not hide a symlinked work directory from the check.
+real="$tmp/real-work"
+mkdir -p "$real"
+: > "$real/.fluxplan-live-harness"
+echo keep > "$real/user-file"
+ln -s "$real" "$tmp/link-work"
+for phase in down up; do
+  ARGS=("$phase"); run "$tmp/link-$phase" LIVE_WORKDIR="$tmp/link-work/"
+  d="$tmp/link-$phase"
+  [ "$(cat "$d/code")" != 0 ] || fail "$phase must refuse a symlink with a trailing slash"
+  [ -f "$real/user-file" ] || fail "$phase deleted through a symlink with a trailing slash"
+  grep -q "refusing" "$d/out" || { cat "$d/out"; fail "$phase must say it refused the work directory"; }
+  ! grep -q '^kind create' "$d/calls" || fail "$phase created a cluster for a symlinked work directory"
+done
+pass "a symlinked work directory is refused even with a trailing slash"
+
+# A trailing slash on a real work directory the harness owns is accepted.
+slash="$tmp/slash/fluxplan-live"
+ARGS=(all); run "$tmp/slashrun" LIVE_WORKDIR="$slash/"
+d="$tmp/slashrun"
+[ "$(cat "$d/code")" = 0 ] || { cat "$d/out"; fail "slash: expected exit 0"; }
+[ ! -e "$slash" ] || fail "down must delete the work directory named with a trailing slash"
+pass "a work directory named with a trailing slash is handled"
+
+# seed must not delete anything under a work directory the harness does not own.
+mkdir -p "$other/fixture"
+echo keep > "$other/fixture/user-file"
+ARGS=(seed); run "$tmp/unowned-seed" LIVE_WORKDIR="$other"
+d="$tmp/unowned-seed"
+[ "$(cat "$d/code")" != 0 ] || fail "seed must refuse a work directory without the harness marker"
+[ -f "$other/fixture/user-file" ] || fail "seed deleted $other/fixture, which the harness does not own"
+pass "seed refuses a work directory the harness does not own"
+
+# all must refuse a work directory it does not own before it arms the cleanup
+# trap, so a refusal never deletes a cluster that LIVE_KEEP=1 kept earlier.
+ARGS=(all); run "$tmp/unowned-all" LIVE_WORKDIR="$other"
+d="$tmp/unowned-all"
+[ "$(cat "$d/code")" != 0 ] || fail "all must refuse a work directory without the harness marker"
+! grep -Eq '^(kind (create|delete)|docker rm)' "$d/calls" || { cat "$d/calls"; fail "a refused work directory must not touch the cluster or the registry"; }
+[ -f "$other/user-file" ] || fail "all changed a directory the harness does not own"
+pass "all refuses an unowned work directory without running down"
+
+# The same holds for a tool version other than the pin.
+ARGS=(all); run "$tmp/pin-all" STUB_KIND_VERSION=v0.30.0
+d="$tmp/pin-all"
+[ "$(cat "$d/code")" != 0 ] || fail "all must refuse a different kind version"
+! grep -Eq '^(kind (create|delete)|docker rm)' "$d/calls" || { cat "$d/calls"; fail "a refused tool version must not touch the cluster or the registry"; }
+pass "all refuses a tool version other than the pin without running down"

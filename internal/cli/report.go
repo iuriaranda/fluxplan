@@ -11,8 +11,11 @@ import (
 // Match 7-bit and 8-bit forms of CSI and terminal control strings, plus other ESC sequences.
 var ansiEscape = regexp.MustCompile(`(?:\x1b\[|\x{009b})[0-?]*[ -/]*[@-~]|(?:\x1b\]|\x{009d})[^\x07\x1b\x{009c}]*(?:\x07|\x1b\\|\x{009c})|(?:\x1b[PX^_]|[\x{0090}\x{0098}\x{009e}\x{009f}])[^\x1b\x{009c}]*(?:\x1b\\|\x{009c})|\x1b[ -/]*[0-~]`)
 
-func failureReport(command string, code int, output string, limits commentLimits) (posted, full string) {
+func failureReport(command string, code int, output string, limits commentLimits, notices ...string) (posted, full string) {
 	header := fmt.Sprintf("## ❌ Render check failed\n\n`%s` exited %d.\n\n", command, code)
+	for _, notice := range notices {
+		header += notice + "\n\n"
+	}
 	return limits.fitFailure(header, ansiEscape.ReplaceAllString(output, ""))
 }
 

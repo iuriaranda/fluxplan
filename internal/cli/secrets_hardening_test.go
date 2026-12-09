@@ -80,7 +80,7 @@ esac
 			_ = syscall.Kill(pid, syscall.SIGKILL)
 		}
 	})
-	signalFluxplan(t, repo, root, fake, sig, false, func() {
+	signalFluxplan(t, repo, root, fake, sig, func() {
 		waitForSignalMarker(t, marker)
 		pidText, basePath, ok := strings.Cut(strings.TrimSpace(readFile(t, marker)), " ")
 		require.True(t, ok)
@@ -128,7 +128,7 @@ diff)
 esac
 `
 	require.NoError(t, os.WriteFile(fake, []byte(script), 0o700))
-	signalFluxplan(t, repo, root, fake, syscall.SIGTERM, false, func() {
+	signalFluxplan(t, repo, root, fake, syscall.SIGTERM, func() {
 		waitForSignalMarker(t, marker)
 		supply := strings.TrimSpace(readFile(t, marker))
 		require.FileExists(t, supply)
@@ -136,7 +136,7 @@ esac
 	})
 }
 
-func TestFluxplanSIGTERMBeforeTempDirUsesDefaultBehavior(t *testing.T) {
+func TestFluxplanSIGTERMBeforeTempDirStopsFlate(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds and signals the CLI executable")
 	}
@@ -146,11 +146,16 @@ func TestFluxplanSIGTERMBeforeTempDirUsesDefaultBehavior(t *testing.T) {
 	fake := filepath.Join(t.TempDir(), "flate")
 	script := "#!/bin/sh\nprintf '%s\\n' \"$$\" > " + shellQuote(marker) + "\nexec /bin/sleep 5\n"
 	require.NoError(t, os.WriteFile(fake, []byte(script), 0o700))
-	signalFluxplan(t, repo, root, fake, syscall.SIGTERM, true, func() {
+	signalFluxplan(t, repo, root, fake, syscall.SIGTERM, func() {
 		waitForSignalMarker(t, marker)
 		pid, err := strconv.Atoi(strings.TrimSpace(readFile(t, marker)))
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+		// Cleanups run last in, first out, so this check runs before the kill above.
+		t.Cleanup(func() {
+			require.Eventually(t, func() bool { return syscall.Kill(pid, 0) == syscall.ESRCH },
+				3*time.Second, 10*time.Millisecond, "flate is still running after fluxplan exited")
+		})
 	})
 }
 
@@ -162,7 +167,7 @@ func waitForSignalMarker(t *testing.T, marker string) {
 	}, 3*time.Second, 10*time.Millisecond, "the flate command did not start")
 }
 
-func signalFluxplan(t *testing.T, repo, root, fake string, sig syscall.Signal, defaultSignal bool, ready func()) {
+func signalFluxplan(t *testing.T, repo, root, fake string, sig syscall.Signal, ready func()) {
 	t.Helper()
 	module, err := filepath.Abs("../..")
 	require.NoError(t, err)
@@ -202,13 +207,7 @@ func signalFluxplan(t *testing.T, repo, root, fake string, sig syscall.Signal, d
 	require.Empty(t, entries)
 	var exitErr *exec.ExitError
 	require.ErrorAs(t, waitErr, &exitErr)
-	if defaultSignal {
-		status := exitErr.Sys().(syscall.WaitStatus)
-		require.True(t, status.Signaled())
-		require.Equal(t, sig, status.Signal())
-	} else {
-		require.Equal(t, 128+int(sig), exitErr.ExitCode())
-	}
+	require.Equal(t, 128+int(sig), exitErr.ExitCode())
 	reports, err := os.ReadDir(reportDir)
 	require.NoError(t, err)
 	require.Empty(t, reports)
