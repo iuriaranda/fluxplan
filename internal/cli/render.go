@@ -16,21 +16,27 @@ func renderReport(r report, limits commentLimits) (posted, full string) {
 	writePlaceholderReport(&out, r.Placeholders)
 	validationAt := out.Len()
 	out.WriteString("### Rendered diff\n\n")
-	if r.Base == "" {
+	if r.LiveDiffWarning != "" {
+		fmt.Fprintf(&out, "⚠️ %s\n\n", r.LiveDiffWarning)
+	}
+	switch {
+	case r.Base == "" && r.LiveDiff == nil:
 		out.WriteString("Skipped: no base revision was given (`--base` or FLUXPLAN_BASE).\n")
-	} else {
-		fmt.Fprintf(&out, "Base %s · offline\n\n", inlineCode(r.Base))
-		if slices.ContainsFunc(r.Changes, isSecretRow) {
-			out.WriteString("CustomResourceDefinitions are not in this diff. Secrets are listed by name only, and Secret value changes are never shown. ")
-		} else {
-			out.WriteString("Secrets and CustomResourceDefinitions are not in this diff. ")
-		}
-		out.WriteString("Checksum annotations and Helm chart metadata are omitted.\n\n")
+	default:
+		writeDiffHeader(&out, r)
 		counts := make(map[action]int)
 		for _, row := range r.Changes {
 			counts[row.Action]++
 		}
-		fmt.Fprintf(&out, "**%d created / %d changed / %d deleted**\n\n", counts[created], counts[changed], counts[deleted])
+		if liveWithoutBase(r) {
+			// A count of zero would claim that nothing is deleted.
+			fmt.Fprintf(&out, "**%d created / %d changed / deletions not shown**\n\n", counts[created], counts[changed])
+		} else {
+			fmt.Fprintf(&out, "**%d created / %d changed / %d deleted**\n\n", counts[created], counts[changed], counts[deleted])
+		}
+		if r.LiveDiff != nil {
+			out.WriteString(r.LiveDiff.markdown())
+		}
 		if r.SecretWarning != "" {
 			fmt.Fprintf(&out, "⚠️ %s\n\n", r.SecretWarning)
 		}
@@ -43,7 +49,13 @@ func renderReport(r report, limits commentLimits) (posted, full string) {
 			}
 		}
 		if len(r.Changes) == 0 {
-			out.WriteString("No rendered changes. Kustomizations and HelmReleases render the same as the base branch.\n")
+			if liveWithoutBase(r) {
+				out.WriteString("No created or changed objects. Deletions are not shown, so this is not a statement that nothing will be pruned.\n")
+			} else if r.LiveDiff != nil {
+				out.WriteString("No changes. The cluster already matches the rendered objects, and the base comparison has no deletions or HelmRelease changes.\n")
+			} else {
+				out.WriteString("No rendered changes. Kustomizations and HelmReleases render the same as the base branch.\n")
+			}
 		}
 	}
 	if r.Base != "" && len(r.Suppressed) > 0 {
@@ -81,6 +93,37 @@ func renderReport(r report, limits commentLimits) (posted, full string) {
 	fullSummary := prefix + fullFindings + suffix + renderRollout(r, rolloutFullLimit) + live
 	return limits.fitReport(postedSummary, fullSummary, details)
 }
+
+// writeDiffHeader says where the diff comes from and what it leaves out.
+func writeDiffHeader(out *strings.Builder, r report) {
+	if r.LiveDiff == nil {
+		fmt.Fprintf(out, "Base %s · offline\n\n", inlineCode(r.Base))
+	} else {
+		fmt.Fprintf(out, "Live diff against the cluster at %s.", inlineCode(r.Live.host))
+		if r.Base != "" {
+			fmt.Fprintf(out, " Deletions, Secret rows and HelmRelease-owned objects come from the offline comparison with base %s.", inlineCode(r.Base))
+		} else {
+			out.WriteString(" Deletions are not shown until live deletions land: pass `--base` (or FLUXPLAN_BASE) to list them from the base comparison.")
+			if r.LiveDiff.HelmRelease > 0 {
+				fmt.Fprintf(out, " HelmRelease-owned objects not compared live yet: %d.", r.LiveDiff.HelmRelease)
+			}
+		}
+		out.WriteString("\n\n")
+	}
+	if slices.ContainsFunc(r.Changes, isSecretRow) {
+		out.WriteString("CustomResourceDefinitions are not in this diff. Secrets are listed by name only, and Secret value changes are never shown. ")
+	} else {
+		out.WriteString("Secrets and CustomResourceDefinitions are not in this diff. ")
+	}
+	out.WriteString("Checksum annotations and Helm chart metadata are omitted.")
+	if r.LiveDiff != nil {
+		out.WriteString(" Live objects are compared as the cluster would store them.")
+	}
+	out.WriteString("\n\n")
+}
+
+// liveWithoutBase is a live diff with nothing to take deletions from.
+func liveWithoutBase(r report) bool { return r.LiveDiff != nil && r.Base == "" }
 
 func actionLabel(a action) string {
 	return map[action]string{created: "🟢", changed: "🟡", deleted: "🔴"}[a] + " " + string(a)

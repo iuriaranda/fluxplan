@@ -55,6 +55,7 @@ grep -Eq '^flux push artifact oci://127\.0\.0\.1:5001/fixture:base .*--revision=
 grep -q 'url: oci://172.18.0.9:5000/fixture' "$d/applied" || { cat "$d/applied"; fail "the OCIRepository must point at the registry on the kind network"; }
 grep -q 'kind: ValidatingAdmissionPolicy$' "$d/applied" || fail "the dry-run-only admission policy must be applied"
 grep -Eq '^kubectl .*wait .*kustomization/apps' "$d/calls" || fail "seed must wait for the Kustomization"
+grep -Eq '^kubectl .*-n fixture scale deployment/web --replicas=2' "$d/calls" || { cat "$d/calls"; fail "seed must scale the Deployment so another field manager owns spec.replicas"; }
 grep -Eq '^go test -tags live -count=1 \./test/live/\.\.\.' "$d/calls" || fail "the live tests must run"
 grep -Eq '^kind delete cluster --name fluxplan-live' "$d/calls" || fail "the cluster must be deleted after the run"
 grep -Eq '^docker rm -f fluxplan-live-registry' "$d/calls" || fail "the registry must be removed after the run"

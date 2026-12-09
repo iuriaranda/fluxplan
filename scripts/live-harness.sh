@@ -139,6 +139,9 @@ seed() {
   address=$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}}' "$registry")
   sed "s|REGISTRY|$address:5000|" "$testdata/sync.yaml" | kubectl --kubeconfig "$admin" apply -f -
   kubectl --kubeconfig "$admin" -n flux-system wait kustomization/apps --for=condition=Ready --timeout=180s
+  # Scale the Deployment as a HorizontalPodAutoscaler would, so that a field
+  # manager other than kustomize-controller owns spec.replicas.
+  kubectl --kubeconfig "$admin" -n fixture scale deployment/web --replicas=2
   echo "main@sha1:$sha" > "$work/base-revision"
 }
 

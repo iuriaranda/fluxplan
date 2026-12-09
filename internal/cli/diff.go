@@ -71,7 +71,15 @@ type flateDiff struct {
 	Suppressed []withheld
 }
 
+// Where a row comes from: the live diff against the cluster, or the
+// comparison with the base revision.
+const (
+	sourceLive = "live"
+	sourceBase = "base"
+)
+
 type change struct {
+	Source      string `json:"source"`
 	Action      action `json:"action"`
 	APIVersion  string `json:"apiVersion"`
 	Kind        string `json:"kind"`
@@ -96,6 +104,10 @@ type report struct {
 	RolloutWarning string            `json:"rolloutWarning,omitempty"`
 	SecretWarning  string            `json:"secretWarning,omitempty"`
 	Validation     *validationReport `json:"validation,omitempty"`
+	LiveDiff       *liveDiffReport   `json:"liveDiff,omitempty"`
+
+	// LiveDiffWarning says why the live diff could not be computed.
+	LiveDiffWarning string `json:"liveDiffWarning,omitempty"`
 
 	// Rows filtered from the displayed diff can still have rollout findings.
 	rolloutOnly []change
@@ -134,6 +146,7 @@ func readDiff(raw []byte, r *report) error {
 				continue
 			}
 			row := change{
+				Source:     sourceBase,
 				APIVersion: item.APIVersion, Kind: item.Kind, Namespace: item.Namespace, Name: item.Name,
 				Owner: item.Parent, Edits: []edit{},
 			}
