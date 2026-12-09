@@ -303,9 +303,12 @@ fluxplan looks for the referenced document in the head render tree and, with
 `--base`, also checks the base revision. Only documents with a top-level `sops`
 mapping are eligible. For each kind and name, fluxplan prefers a document
 whose namespace exactly matches the reference and falls back to a document
-without a namespace. Within either match, the first document in sorted file
-order wins. Fluxplan reads only the key names and supplies the value
-`placeholder` for each key, combining keys found on both sides. Keys must
+without a namespace. When several documents of the same kind, name and match
+level exist, fluxplan combines their key names. Fluxplan reads only the key
+names and supplies the value `placeholder` for each key, combining keys found
+on both sides. When flate lists several missing inputs for one Kustomization,
+fluxplan supplies all of them in one round. After 5 rounds with new inputs,
+fluxplan stops and says so before the flate output. Keys must
 contain 1–253 characters from `[-._a-zA-Z0-9]`, and the key `.` and keys
 starting with `..` are invalid. An invalid key or an unresolved input fails
 the render check.
