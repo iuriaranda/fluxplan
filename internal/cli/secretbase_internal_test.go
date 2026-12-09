@@ -78,7 +78,7 @@ func TestExtractSecretBaseHonorsRunCancellation(t *testing.T) {
 	log := fakeBaseGit(t, nil)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	previous := activeRun.Swap(&renderRun{ctx: ctx, enableSignals: func() {}})
+	previous := activeRun.Swap(&renderRun{ctx: ctx})
 	t.Cleanup(func() { activeRun.Store(previous) })
 
 	_, cleanup, err := extractSecretBase(repo, "HEAD", env)
@@ -271,7 +271,7 @@ func TestExtractSecretBaseSweepsStaleDirectories(t *testing.T) {
 	young := now.Add(-30 * time.Minute)
 	require.NoError(t, os.Chtimes(fresh, young, young))
 	require.NoError(t, os.Chtimes(freshPlaceholder, young, young))
-	old := now.Add(-2 * time.Hour)
+	old := now.Add(-25 * time.Hour)
 	for _, path := range []string{stale, unrelated, target, file, stalePlaceholder} {
 		require.NoError(t, os.Chtimes(path, old, old))
 	}
@@ -297,7 +297,7 @@ func TestSweepKeepsDirectoriesOwnedByAnotherUser(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, baseCopyPrefix+"foreign")
 	require.NoError(t, os.Mkdir(path, 0o700))
-	old := time.Now().Add(-2 * time.Hour)
+	old := time.Now().Add(-25 * time.Hour)
 	require.NoError(t, os.Chtimes(path, old, old))
 	info, err := os.Lstat(path)
 	require.NoError(t, err)
@@ -315,7 +315,7 @@ func TestPlaceholderTempDirSweepsStaleBase(t *testing.T) {
 	t.Setenv("TMPDIR", root)
 	path := filepath.Join(root, baseCopyPrefix+"old")
 	require.NoError(t, os.Mkdir(path, 0o700))
-	old := time.Now().Add(-2 * time.Hour)
+	old := time.Now().Add(-25 * time.Hour)
 	require.NoError(t, os.Chtimes(path, old, old))
 
 	dir, err := placeholderTempDir(repo)
@@ -335,7 +335,7 @@ func TestWatchBaseCopy(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				signals := make(chan os.Signal, 2)
+				signals := make(chan os.Signal, 1)
 				var events []string
 				var exitCode int
 				stop := watchBaseCopy(signals, func() { events = append(events, "cleanup") }, func(code int) {
@@ -343,7 +343,6 @@ func TestWatchBaseCopy(t *testing.T) {
 					events = append(events, "exit")
 				})
 				defer stop()
-				signals <- tc.signal
 				signals <- tc.signal
 				synctest.Wait()
 				require.Equal(t, []string{"cleanup", "exit"}, events)
@@ -524,7 +523,7 @@ func TestSweepRemovesStaleSchemaCaches(t *testing.T) {
 	for _, dir := range []string{stale, fresh} {
 		require.NoError(t, os.Mkdir(dir, 0o700))
 	}
-	old := time.Now().Add(-2 * time.Hour)
+	old := time.Now().Add(-25 * time.Hour)
 	require.NoError(t, os.Chtimes(stale, old, old))
 
 	sweepBaseCopies(root)

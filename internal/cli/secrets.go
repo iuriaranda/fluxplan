@@ -168,10 +168,6 @@ func extractSecretBase(path, base string, env []string) (string, func(), error) 
 		return "", nil, failure
 	}
 	cleanup := func() { removeTrackedTempDir(dir) }
-	if err := os.Chmod(dir, 0o700); err != nil {
-		cleanup()
-		return "", nil, failure
-	}
 	if err := unpackSecretBase(gitCommand(ctx, root, env, "archive", "--format=tar", "--end-of-options", base), dir); err != nil {
 		cleanup()
 		if errors.Is(err, errBaseTooLarge) {

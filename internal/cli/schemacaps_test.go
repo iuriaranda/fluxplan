@@ -102,7 +102,7 @@ func TestSchemaCacheCreationSweepsStaleSchemaCaches(t *testing.T) {
 	for _, dir := range []string{stale, fresh} {
 		require.NoError(t, os.Mkdir(dir, 0o700))
 	}
-	old := time.Now().Add(-2 * time.Hour)
+	old := time.Now().Add(-25 * time.Hour)
 	require.NoError(t, os.Chtimes(stale, old, old))
 
 	f, err := newSchemaFetcher([]string{"testdata/schemas"}, 0)
