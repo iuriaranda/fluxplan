@@ -114,7 +114,7 @@ seed() {
 
 run_tests() {
   (cd "$root" && FLUXPLAN_LIVE_KUBECONFIG="$reader" FLUXPLAN_LIVE_BASE_REVISION="$(cat "$work/base-revision")" \
-    go test -tags live -count=1 ./test/live/...)
+    go test -tags live -count=1 ./test/live/... -v)
 }
 
 down() {

@@ -87,11 +87,18 @@ func TestLiveFluxInventoryListsTheBase(t *testing.T) {
 	ks, err := client.Resource(kustomizations).Namespace("flux-system").Get(t.Context(), "apps", metav1.GetOptions{})
 	require.NoError(t, err)
 
-	revision, _, err := unstructured.NestedString(ks.Object, "status", "lastAppliedRevision")
+	ocirepositories := schema.GroupVersionResource{Group: "source.toolkit.fluxcd.io", Version: "v1", Resource: "ocirepositories"}
+	source, err := client.Resource(ocirepositories).Namespace("flux-system").Get(t.Context(), "fixture", metav1.GetOptions{})
 	require.NoError(t, err)
-	want := os.Getenv("FLUXPLAN_LIVE_BASE_REVISION")
-	require.NotEmpty(t, want)
-	require.Contains(t, revision, want[len("main@sha1:"):], "Flux must have applied the base commit")
+	commit, _, err := unstructured.NestedString(source.Object, "status", "artifact", "metadata", "org.opencontainers.image.revision")
+	require.NoError(t, err)
+	require.Equal(t, os.Getenv("FLUXPLAN_LIVE_BASE_REVISION"), commit, "the artifact must carry the base commit")
+	artifact, _, err := unstructured.NestedString(source.Object, "status", "artifact", "revision")
+	require.NoError(t, err)
+	applied, _, err := unstructured.NestedString(ks.Object, "status", "lastAppliedRevision")
+	require.NoError(t, err)
+	require.NotEmpty(t, applied)
+	require.Equal(t, artifact, applied, "Flux must have applied the base artifact")
 
 	entries, _, err := unstructured.NestedSlice(ks.Object, "status", "inventory", "entries")
 	require.NoError(t, err)
