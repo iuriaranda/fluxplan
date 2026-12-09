@@ -175,7 +175,7 @@ the whole warning. The full report retains the complete render result.
 On HTTP 401 or 403, the live checks section reports the refusal and appends
 the optional RBAC hint. The hint is flattened to one line and
 limited to 500 UTF-8 bytes. A refusal changes an otherwise successful report
-to `partial`. A refusal (401 or 403) or an `auto`-mode fallback leaves the exit code governed by the render and validation results. An explicit `--mode live` that cannot use or reach the cluster fails the run: exit code `1`, `live-status=failed`, `status` `failed` in `changes.json`, and a fixed `❌ **The live check failed:** …` banner first in both Markdown reports. Callers should fail their job when `live-status` is `fallback` or `failed`. The homelab workflow fails its job when `live-status=fallback`, and it should also fail on `live-status=failed`. kubeboat runs with `--mode offline`.
+to `partial`. A refusal (401 or 403) or an `auto`-mode fallback leaves the exit code governed by the render and validation results. An explicit `--mode live` that cannot use or reach the cluster fails the run: exit code `1`, `live-status=failed`, `status` `failed` in `changes.json`, and a fixed `❌ **The live check failed:** …` banner first in both Markdown reports. Callers should fail their job when `live-status` is `fallback` or `failed`. kubeboat runs with `--mode offline`.
 
 Every cluster request goes through a guarded transport. It allows GET for
 reads, lists, watches, and discovery, and allows server-side apply PATCH
