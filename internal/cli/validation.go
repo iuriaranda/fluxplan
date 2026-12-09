@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"bytes"
 	"cmp"
 	"errors"
@@ -29,6 +30,10 @@ type validationOptions struct {
 	timeout   time.Duration     // per schema request; 0 means defaultSchemaTimeout
 	transport http.RoundTripper // tests only: trust a local TLS test server
 
+	// clusterSchemas supplies the CRD schemas of the live cluster. It is called
+	// once, when the render has at least one document.
+	clusterSchemas func() (dir string, report *clusterSchemaReport, cleanup func())
+
 	maxSchemaDocuments  int   // tests only: 0 means defaultMaxSchemaDocuments
 	maxSchemaTotalBytes int64 // tests only: 0 means defaultMaxSchemaTotalBytes
 }
@@ -40,6 +45,9 @@ type validationReport struct {
 	Errors         []validationError `json:"errors,omitempty"`
 	MissingSchemas []missingSchema   `json:"missingSchemas,omitempty"`
 	Reason         string            `json:"reason,omitempty"`
+	// ClusterSchemas is set in live mode when the CRD schemas came from, or
+	// were looked up in, the cluster.
+	ClusterSchemas *clusterSchemaReport `json:"clusterSchemas,omitempty"`
 
 	missing map[schemaKind]int
 }
@@ -64,7 +72,20 @@ type validationError struct {
 
 func (opts validationOptions) validate(input io.Reader) *validationReport {
 	report := &validationReport{missing: make(map[schemaKind]int)}
-	fetcher, err := newSchemaFetcher(opts.locations, opts.timeout)
+	locations := opts.locations
+	if opts.clusterSchemas != nil {
+		peeked := bufio.NewReader(input)
+		input = peeked
+		if _, err := peeked.Peek(1); err == nil {
+			dir, cluster, cleanup := opts.clusterSchemas()
+			defer cleanup()
+			report.ClusterSchemas = cluster
+			if dir != "" {
+				locations = clusterSchemaLocations(dir, opts.locations)
+			}
+		}
+	}
+	fetcher, err := newSchemaFetcher(locations, opts.timeout)
 	if err != nil {
 		report.Reason = err.Error()
 		_, _ = io.Copy(io.Discard, input)
@@ -302,7 +323,8 @@ func renderValidation(report *validationReport, budget int) (summary, posted, fu
 	if report.Invalid > 0 {
 		icon = "❌"
 	}
-	summary = fmt.Sprintf("%s%s %d resources checked, %d invalid, %d skipped (no schema)\n\n", heading, icon, report.Checked, report.Invalid, report.Skipped)
+	summary = fmt.Sprintf("%s%s %d resources checked, %d invalid, %d skipped (no schema)\n", heading, icon, report.Checked, report.Invalid, report.Skipped) +
+		report.ClusterSchemas.summary() + "\n"
 
 	var errors, missing []string
 	for _, item := range report.Errors {
@@ -319,6 +341,7 @@ func renderValidation(report *validationReport, budget int) (summary, posted, fu
 		}
 		missing = append(missing, fmt.Sprintf("- No schema for %s (%d)\n", inlineCode(kind), entry.Count))
 	}
+	missing = append(missing, report.ClusterSchemas.findings()...)
 	full = strings.Join(errors, "") + strings.Join(missing, "")
 	if full != "" {
 		full += "\n"

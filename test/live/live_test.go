@@ -122,6 +122,25 @@ func TestLiveFluxInventoryListsTheBase(t *testing.T) {
 	require.ElementsMatch(t, []string{"_fixture__Namespace", "fixture_settings__ConfigMap"}, ids)
 }
 
+func TestLiveListsCRDsWithSchemasThroughTheGuard(t *testing.T) {
+	client, _, err := cluster.NewClient(readerKubeconfig(t), 30*time.Second)
+	require.NoError(t, err)
+	crds, err := client.CustomResourceDefinitions(t.Context())
+	require.NoError(t, err)
+	byName := map[string]cluster.CRD{}
+	for _, crd := range crds {
+		byName[crd.Name] = crd
+	}
+	crd, ok := byName["kustomizations.kustomize.toolkit.fluxcd.io"]
+	require.True(t, ok, "Flux installs its CRDs in the harness")
+	require.Equal(t, "Kustomization", crd.Kind)
+	require.Equal(t, "kustomize.toolkit.fluxcd.io", crd.Group)
+	require.NotEmpty(t, crd.Versions)
+	for _, version := range crd.Versions {
+		require.Contains(t, version.Schema, "properties", "version %s must carry its schema", version.Name)
+	}
+}
+
 func TestLiveDryRunApplyThroughTheGuard(t *testing.T) {
 	client, _ := guarded(t)
 	result, err := client.CoreV1().ConfigMaps(fixtureNamespace).Apply(t.Context(), settings("head"),
