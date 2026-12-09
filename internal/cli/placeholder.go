@@ -32,16 +32,23 @@ type placeholderInput struct {
 	exactNamespace bool
 }
 
-var blockedInput = regexp.MustCompile(`blocked by ([^/\s]+)/([^/\s]+) \(not found\)`)
+// flate lists every blocker of a Kustomization on one line:
+// "blocked by ns/one (not found), ns/two (not found)".
+var (
+	blockedLine  = regexp.MustCompile(`blocked by ([^\r\n]*)`)
+	blockedInput = regexp.MustCompile(`([^/\s,]+)/([^/\s,]+) \(not found\)`)
+)
 
 func findPlaceholderInputs(path string, output []byte, seen map[inputRef]bool) []placeholderInput {
 	var refs []inputRef
 	local := make(map[inputRef]bool)
-	for _, match := range blockedInput.FindAllSubmatch(output, -1) {
-		ref := inputRef{string(match[1]), string(match[2])}
-		if !seen[ref] && !local[ref] {
-			refs = append(refs, ref)
-			local[ref] = true
+	for _, line := range blockedLine.FindAllSubmatch(output, -1) {
+		for _, match := range blockedInput.FindAllSubmatch(line[1], -1) {
+			ref := inputRef{string(match[1]), string(match[2])}
+			if !seen[ref] && !local[ref] {
+				refs = append(refs, ref)
+				local[ref] = true
+			}
 		}
 	}
 	return lookupPlaceholderInputs(path, refs)
@@ -66,11 +73,19 @@ func lookupPlaceholderInputs(path string, refs []inputRef) []placeholderInput {
 		}
 		for _, input := range readPlaceholderFile(file, refs) {
 			ref := input.Metadata
+			// Defensive copy. No test covers it: each document match has its own
+			// map, and a fallback document that matches several references gets
+			// the same merges for each, so sharing the map cannot be observed.
+			input.Keys = maps.Clone(input.Keys)
 			index := slices.IndexFunc(matches[ref], func(existing placeholderInput) bool { return existing.Kind == input.Kind })
-			if index < 0 {
+			switch {
+			case index < 0:
 				matches[ref] = append(matches[ref], input)
-			} else if input.exactNamespace && !matches[ref][index].exactNamespace {
+			case input.exactNamespace && !matches[ref][index].exactNamespace:
 				matches[ref][index] = input
+			case input.exactNamespace == matches[ref][index].exactNamespace:
+				// Documents with the same name and kind share their key names.
+				maps.Copy(matches[ref][index].Keys, input.Keys)
 			}
 		}
 		return nil
@@ -204,7 +219,11 @@ func writePlaceholderReport(out *strings.Builder, refs []placeholderRef) {
 	}
 	out.WriteString("### Placeholder inputs\n\nThese inputs could not be read, so each key was rendered as \"placeholder\". Values behind a placeholder are not shown, and changes to them are not reported.\n\n")
 	for _, ref := range refs {
-		fmt.Fprintf(out, "- %s %s (%d keys)\n", plain(ref.Kind), inlineCode(resourceName(ref.Namespace, ref.Name)), ref.Keys)
+		noun := "keys"
+		if ref.Keys == 1 {
+			noun = "key"
+		}
+		fmt.Fprintf(out, "- %s %s (%d %s)\n", plain(ref.Kind), inlineCode(resourceName(ref.Namespace, ref.Name)), ref.Keys, noun)
 	}
 	out.WriteByte('\n')
 }
@@ -299,12 +318,16 @@ func (supply *placeholderSupply) test(binary, path string, restrictEgress bool, 
 	for round := 0; ; round++ {
 		output, err := flateCommand(binary, env, restrictEgress, supply.files, "test", "-p", path).CombinedOutput()
 		var exitErr *exec.ExitError
-		if round == maxRetries || !errors.As(err, &exitErr) {
+		if !errors.As(err, &exitErr) {
 			return output, err
 		}
 		next := findPlaceholderInputs(path, output, supply.seen)
 		if len(next) == 0 {
 			return output, err
+		}
+		if round == maxRetries {
+			stopped := fmt.Sprintf("fluxplan stopped after %d rounds of placeholder inputs, and flate still reports missing inputs.\n\n", maxRetries)
+			return append([]byte(stopped), output...), err
 		}
 		if err := supply.extend(next, result); err != nil {
 			return nil, err

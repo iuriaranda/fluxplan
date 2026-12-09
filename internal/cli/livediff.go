@@ -56,6 +56,7 @@ type liveDiffReport struct {
 	OmittedRBAC   int           `json:"omittedRbac"`
 	OmittedPolicy int           `json:"omittedPolicy"`
 	Releases      []liveRelease `json:"releases,omitempty"`
+	NotApplied    int           `json:"notApplied"`
 	Failed        []liveFailure `json:"failed,omitempty"`
 }
 
@@ -218,6 +219,7 @@ func decodeRenderedObjects(input io.Reader) ([]*unstructured.Unstructured, error
 }
 
 type liveOutcome struct {
+	notApplied  bool
 	row         *change
 	unchanged   bool
 	failure     *liveFailure
@@ -281,12 +283,15 @@ func liveChanges(ctx context.Context, api liveAPI, rendered []*unstructured.Unst
 			continue
 		}
 		own := secretOwner(obj.GetLabels())
+		if m := fluxMarkers(obj); own.Kind != "HelmRelease" && (m.reconcileDisabled || m.ssa == "Ignore") {
+			info.NotApplied++
+			continue
+		}
 		if own.Kind == "" {
 			own.Kind = "Kustomization"
 		}
 		jobs = append(jobs, &liveJob{obj: obj, owner: own})
 	}
-	info.Compared = len(jobs)
 
 	forEach(len(jobs), func(i int) {
 		job := jobs[i]
@@ -329,8 +334,14 @@ func liveChanges(ctx context.Context, api liveAPI, rendered []*unstructured.Unst
 	})
 
 	var rows, rolloutOnly []change
+	var skipped int
 	for _, outcome := range outcomes {
+		if outcome.notApplied {
+			skipped++
+		}
 		switch {
+		case outcome.notApplied:
+			info.NotApplied++
 		case outcome.failure != nil:
 			info.Failed = append(info.Failed, *outcome.failure)
 		case outcome.row != nil:
@@ -342,6 +353,7 @@ func liveChanges(ctx context.Context, api liveAPI, rendered []*unstructured.Unst
 			info.Unchanged++
 		}
 	}
+	info.Compared = len(jobs) - skipped
 	slices.SortFunc(info.Failed, func(a, b liveFailure) int {
 		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name))
 	})
@@ -360,6 +372,7 @@ func compareLive(ctx context.Context, api liveAPI, job *liveJob) liveOutcome {
 		return liveOutcome{failure: &liveFailure{Kind: apply.GetKind(), Namespace: apply.GetNamespace(), Name: apply.GetName(), Reason: cluster.Reason(err)}}
 	}
 	row := change{
+		Source:     sourceLive,
 		APIVersion: apply.GetAPIVersion(), Kind: apply.GetKind(), Namespace: apply.GetNamespace(), Name: apply.GetName(),
 		Owner: job.owner, Edits: []edit{},
 	}
@@ -367,6 +380,9 @@ func compareLive(ctx context.Context, api liveAPI, job *liveJob) liveOutcome {
 	current, err := job.current, job.getErr
 	if err != nil && !cluster.IsNotFound(err) {
 		return fail(err)
+	}
+	if err == nil && job.owner.Kind != "HelmRelease" && fluxMarkers(job.obj).ssa == "IfNotPresent" {
+		return liveOutcome{notApplied: true}
 	}
 	result, applyErr := api.DryRunApply(ctx, apply, job.manager())
 	if cluster.IsNotFound(err) {
@@ -409,8 +425,27 @@ func compareLive(ctx context.Context, api liveAPI, job *liveJob) liveOutcome {
 // keepOfflineRows drops the offline rows that the live diff replaces. The
 // live diff covers every created and changed object in the render, so the
 // offline comparison with the base still supplies only the deletions.
-func keepOfflineRows(r *report) {
-	r.Changes = slices.DeleteFunc(r.Changes, func(row change) bool { return row.Action != deleted })
+//
+// An object that left one Kustomization for another is a deletion in the base
+// comparison, but kustomize-controller's garbage collection skips an object
+// whose owner labels changed, so a deletion of an object that the head still
+// renders is dropped.
+func keepOfflineRows(r *report, rendered []*unstructured.Unstructured) {
+	type identity struct{ group, kind, namespace, name string }
+	idOf := func(apiVersion, kind, namespace, name string) identity {
+		group, _, _ := strings.Cut(apiVersion, "/")
+		if !strings.Contains(apiVersion, "/") {
+			group = ""
+		}
+		return identity{group, kind, namespace, name}
+	}
+	inHead := make(map[identity]bool, len(rendered))
+	for _, obj := range rendered {
+		inHead[idOf(obj.GetAPIVersion(), obj.GetKind(), obj.GetNamespace(), obj.GetName())] = true
+	}
+	r.Changes = slices.DeleteFunc(r.Changes, func(row change) bool {
+		return row.Action != deleted || inHead[idOf(row.APIVersion, row.Kind, row.Namespace, row.Name)]
+	})
 	r.rolloutOnly = nil
 }
 
@@ -428,7 +463,7 @@ func applyLiveDiff(api liveAPI, binary, path string, restrictEgress bool, env, s
 	defer cancel()
 	rows, rolloutOnly, info := liveChanges(ctx, api, rendered)
 	if offlineRows {
-		keepOfflineRows(r)
+		keepOfflineRows(r, rendered)
 	}
 	r.Changes = append(r.Changes, rows...)
 	r.rolloutOnly = append(r.rolloutOnly, rolloutOnly...)
@@ -457,6 +492,9 @@ func (info liveDiffReport) markdown() string {
 		fmt.Fprintf(&out, "RBAC objects omitted: %d (a server-side dry run of those kinds needs escalate and bind). Admission policy objects omitted: %d.\n\n",
 			info.OmittedRBAC, info.OmittedPolicy)
 	}
+	if info.NotApplied > 0 {
+		fmt.Fprintf(&out, "Objects that Flux does not apply, so they are not compared: %d (`kustomize.toolkit.fluxcd.io/ssa: Ignore`, `ssa: IfNotPresent` on an object that exists, or `reconcile: disabled`).\n\n", info.NotApplied)
+	}
 	if n := len(info.Failed); n > 0 {
 		noun := "objects"
 		if n == 1 {
@@ -473,4 +511,24 @@ func (info liveDiffReport) markdown() string {
 		out.WriteByte('\n')
 	}
 	return out.String()
+}
+
+// fluxMarkers are the per-object markers that tell kustomize-controller to
+// leave an object alone. Flux reads them from annotations and from labels.
+type fluxMarker struct {
+	ssa               string
+	reconcileDisabled bool
+}
+
+func fluxMarkers(obj *unstructured.Unstructured) fluxMarker {
+	value := func(key string) string {
+		if v, ok := obj.GetAnnotations()[key]; ok {
+			return v
+		}
+		return obj.GetLabels()[key]
+	}
+	return fluxMarker{
+		ssa:               value("kustomize.toolkit.fluxcd.io/ssa"),
+		reconcileDisabled: value("kustomize.toolkit.fluxcd.io/reconcile") == "disabled",
+	}
 }

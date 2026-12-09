@@ -81,7 +81,15 @@ type flateDiff struct {
 	Suppressed []withheld
 }
 
+// Where a row comes from: the live diff against the cluster, or the
+// comparison with the base revision.
+const (
+	sourceLive = "live"
+	sourceBase = "base"
+)
+
 type change struct {
+	Source      string `json:"source"`
 	Action      action `json:"action"`
 	APIVersion  string `json:"apiVersion"`
 	Kind        string `json:"kind"`
@@ -148,6 +156,7 @@ func readDiff(raw []byte, r *report) error {
 				continue
 			}
 			row := change{
+				Source:     sourceBase,
 				APIVersion: item.APIVersion, Kind: item.Kind, Namespace: item.Namespace, Name: item.Name,
 				Owner: item.Parent, Edits: []edit{},
 			}

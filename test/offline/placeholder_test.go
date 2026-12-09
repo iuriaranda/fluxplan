@@ -136,9 +136,9 @@ sops:
 	var stdout, stderr bytes.Buffer
 	code := cli.Run(args, env, &stdout, &stderr)
 	require.Zero(t, code, "stdout: %s\nstderr: %s", stdout.String(), stderr.String())
-	require.Contains(t, stdout.String(), "- Secret `flux-system/cluster-config` (1 keys)")
+	require.Contains(t, stdout.String(), "- Secret `flux-system/cluster-config` (1 key)")
 	if change == "rename Secret" {
-		require.Contains(t, stdout.String(), "- Secret `flux-system/new-config` (1 keys)")
+		require.Contains(t, stdout.String(), "- Secret `flux-system/new-config` (1 key)")
 	}
 	outputs := []string{stdout.String(), stderr.String()}
 	for _, name := range []string{"comment.md", "report-full.md", "changes.json"} {

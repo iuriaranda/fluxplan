@@ -34,7 +34,7 @@ Flags override environment variables, which override defaults.
 | Flag | Environment variable | Default |
 | --- | --- | --- |
 | `--path` | `FLUXPLAN_PATH` | Current directory |
-| `--base` | `FLUXPLAN_BASE` | Empty (skip the rendered diff) |
+| `--base` | `FLUXPLAN_BASE` | Empty (skip the rendered diff offline; in live mode, show the live diff without deletions) |
 | `--max-comment-bytes` | `FLUXPLAN_MAX_COMMENT_BYTES` | 60000 (positive integer) |
 | `--report-url` | `FLUXPLAN_REPORT_URL` | Empty (refer to the workflow artifact by filename) |
 | `--full` | `FLUXPLAN_FULL` | False |
@@ -177,11 +177,30 @@ means client-side. For a client-side release, or when the method cannot be
 determined, a field that the chart removed can still be live and show as
 unchanged. Those rows are marked `(approximate)` next to the HelmRelease in the
 summary and the drill-down. A release with no live objects is all created rows
-and is exact. With `--base`, deletions still come from the offline comparison.
+and is exact.
+
+Objects that Flux does not apply are counted and not compared:
+`kustomize.toolkit.fluxcd.io/ssa: Ignore`, `ssa: IfNotPresent` on an object that
+already exists, and `kustomize.toolkit.fluxcd.io/reconcile: disabled`, each as an
+annotation or a label. An object marked `IfNotPresent` that is missing is still
+a created row. These markers do not apply to HelmRelease-owned objects.
+
+Without `--base`, the live diff does not show deletions, and the report says so
+instead of counting zero. Live deletions come with the Flux inventory work. With
+`--base`, deletions and Secret rows come from the offline comparison. An object
+that the head moves to another Kustomization is not a deletion, so the base
+comparison's deleted row is dropped when the head still renders it. Each row in
+`changes.json` has a `source` of `live` or `base`.
+
 An object that cannot be compared, for example because the cluster refuses the
 dry run, is listed with a fixed reason and sets `status` to `partial`. The CI
-identity needs `create` and `patch` for the kinds that it
-compares. The transport guard still allows only reads and dry-run applies.
+identity needs `create` and `patch` for the kinds that it compares. The
+transport guard still allows only reads and dry-run applies.
+
+Known gap: when kustomize-controller applies, it also takes over fields that
+`kubectl` and `before-first-apply` own, so it reverts a change made with
+`kubectl edit`. The forced dry run does not do that, so such drift can stay
+hidden in the diff (tracked in iuriaranda/fluxplan#79).
 
 `changes.json` includes `live.status` and `live.reason`. When
 `GITHUB_OUTPUT` is set, fluxplan also appends `live-status` and
@@ -236,16 +255,23 @@ with code 0. A `failed` report exits with code 1.
 The base copy is capped at 512 MiB of regular file data and 100,000 archive
 entries. Exceeding either cap produces a Secret listing warning.
 
-fluxplan handles SIGINT and SIGTERM during the live probe and rendering. It
-cancels the probe request and its flate and git child processes, removes its temporary base copy,
-placeholder supply and schema cache directories, and exits with code 130 or 143,
-respectively, without writing reports. In offline mode, signals before the first temporary directory exists use the
-default behaviour.
+fluxplan handles SIGINT and SIGTERM during the whole render run, from the live
+probe through rendering and the base copy. It cancels the probe request and its
+flate and git child processes, removes its temporary base copy, placeholder
+supply and schema cache directories, and exits with code 130 or 143,
+respectively, without writing reports. A child process that keeps its output
+open is abandoned 5 seconds after the cancel. A second signal exits at once
+without waiting for the cleanup.
 
-Before creating either temporary directory, fluxplan removes
-`fluxplan-base-*`, `fluxplan-placeholder-*` and `fluxplan-schemas-*` directories directly under
-the temporary root whose modification time is older than one hour. It only
-removes directories owned by the current user.
+Before creating a temporary directory, fluxplan removes `fluxplan-base-*`,
+`fluxplan-placeholder-*` and `fluxplan-schemas-*` directories whose modification
+time is older than 24 hours. It looks in the temporary root, or in the parent of
+the checkout for the base copy and placeholder supply when `TMPDIR` points inside
+the checkout. It only removes directories owned by the current user. A run that
+lasts longer than 24 hours can lose its directories if the same user starts
+another run, and on platforms without Unix file ownership the sweep removes
+nothing. fluxplan builds for Windows, but the releases and the tests cover
+Linux and macOS only.
 
 The base copy comes from `git archive`, so it leaves out paths marked
 `export-ignore` in `.gitattributes` and the contents of submodules. A Secret
@@ -323,9 +349,12 @@ fluxplan looks for the referenced document in the head render tree and, with
 `--base`, also checks the base revision. Only documents with a top-level `sops`
 mapping are eligible. For each kind and name, fluxplan prefers a document
 whose namespace exactly matches the reference and falls back to a document
-without a namespace. Within either match, the first document in sorted file
-order wins. Fluxplan reads only the key names and supplies the value
-`placeholder` for each key, combining keys found on both sides. Keys must
+without a namespace. When several documents of the same kind, name and match
+level exist, fluxplan combines their key names. Fluxplan reads only the key
+names and supplies the value `placeholder` for each key, combining keys found
+on both sides. When flate lists several missing inputs for one Kustomization,
+fluxplan supplies all of them in one round. After 5 rounds with new inputs,
+fluxplan stops and says so before the flate output. Keys must
 contain 1–253 characters from `[-._a-zA-Z0-9]`, and the key `.` and keys
 starting with `..` are invalid. An invalid key or an unresolved input fails
 the render check.

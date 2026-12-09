@@ -144,7 +144,7 @@ func TestLiveModeDecisions(t *testing.T) {
 			require.Zero(t, cli.Run(args, env, &stdout, &stderr))
 			wantDiff := ""
 			if tt.wantStatus == "ok" {
-				wantDiff = `,"liveDiff":{"compared":0,"unchanged":0,"omittedRbac":0,"omittedPolicy":0}`
+				wantDiff = `,"liveDiff":{"compared":0,"unchanged":0,"omittedRbac":0,"omittedPolicy":0,"notApplied":0}`
 			}
 			require.JSONEq(t, fmt.Sprintf(`{"status":%q,"base":"","changes":[],"suppressed":[],"validation":{"checked":0,"skipped":0,"invalid":0},"live":{"status":%q,"reason":%q}%s}`, tt.wantOverall, tt.wantStatus, tt.wantReason, wantDiff), readFile(t, filepath.Join(dir, "changes.json")))
 			require.EqualValues(t, tt.wantProbes, probes.Load())
