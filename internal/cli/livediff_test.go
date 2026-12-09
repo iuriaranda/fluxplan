@@ -87,6 +87,8 @@ type liveOptions struct {
 	headSecrets []object
 	baseSecrets []object
 	headPath    string
+	// failHead makes the listing of the head's Secrets and CRDs exit with status 3.
+	failHead bool
 }
 
 func liveFlateWith(t *testing.T, opts liveOptions) string {
@@ -141,12 +143,13 @@ case "$1" in
   *) exit 0 ;;
 esac
 if [ "$only" = 1 ]; then
+  if [ "$path" = %[6]s ] && [ %[7]d = 1 ]; then exit 3; fi
   if [ "$path" = %[6]s ]; then cat %[4]s; else cat %[5]s; fi
   exit 0
 fi
 if [ "$json" = 1 ]; then cat %[1]s; else cat %[2]s; fi
 `, shellQuote(list), shellQuote(filepath.Join(dir, "docs.yaml")), shellQuote(filepath.Join(dir, "diff.json")),
-		shellQuote(headSecrets), shellQuote(baseSecrets), shellQuote(opts.headPath))
+		shellQuote(headSecrets), shellQuote(baseSecrets), shellQuote(opts.headPath), map[bool]int{false: 0, true: 1}[opts.failHead])
 	require.NoError(t, os.WriteFile(script, []byte(body), 0o755))
 	return script
 }
@@ -161,6 +164,32 @@ type fakeAPI struct {
 	// forbidGet makes the GET of an object answer Forbidden.
 	forbidGet map[string]bool
 	server    *httptest.Server
+	// flux holds the Kustomization and HelmRelease objects the cluster lists,
+	// by kind. A cluster that serves neither has noFlux set.
+	flux   map[string][]object
+	noFlux bool
+}
+
+// inventoryOf is a Flux Kustomization or HelmRelease with an inventory of ids.
+func inventoryOf(kind, namespace, name string, ids ...string) object {
+	var entries []any
+	for _, id := range ids {
+		entries = append(entries, object{"id": id, "v": "v1"})
+	}
+	apiVersion := "kustomize.toolkit.fluxcd.io/v1"
+	if kind == "HelmRelease" {
+		apiVersion = "helm.toolkit.fluxcd.io/v2"
+	}
+	return object{"apiVersion": apiVersion, "kind": kind, "metadata": object{"name": name, "namespace": namespace},
+		"spec":   object{"decryption": object{"secretRef": object{"name": "sops-canary"}}},
+		"status": object{"inventory": object{"entries": entries}}}
+}
+
+func (a *fakeAPI) serveInventories(items ...object) {
+	for _, item := range items {
+		kind := item["kind"].(string)
+		a.flux[kind] = append(a.flux[kind], item)
+	}
 }
 
 var objectRoute = regexp.MustCompile(`^/(?:api/v1|apis/apps/v1)/(?:namespaces/([^/]+)/)?(configmaps|services|deployments|namespaces)/([^/]+)$`)
@@ -184,7 +213,7 @@ func status(w http.ResponseWriter, code int, reason, message string) {
 // refuses an apply that is not forced, as a field owned by another manager would.
 func newFakeAPI(t *testing.T, live map[string]object) *fakeAPI {
 	t.Helper()
-	api := &fakeAPI{live: live, forbid: map[string]bool{}, forbidGet: map[string]bool{}}
+	api := &fakeAPI{live: live, forbid: map[string]bool{}, forbidGet: map[string]bool{}, flux: map[string][]object{}}
 	api.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		api.mu.Lock()
@@ -203,6 +232,29 @@ func newFakeAPI(t *testing.T, live map[string]object) *fakeAPI {
 			return
 		case "/apis/apps/v1":
 			_, _ = io.WriteString(w, `{"kind":"APIResourceList","groupVersion":"apps/v1","resources":[{"name":"deployments","kind":"Deployment","namespaced":true}]}`)
+			return
+		case "/apis/kustomize.toolkit.fluxcd.io/v1", "/apis/helm.toolkit.fluxcd.io/v2":
+			if api.noFlux {
+				status(w, http.StatusNotFound, "NotFound", "not found")
+				return
+			}
+			kind, resource := "Kustomization", "kustomizations"
+			if strings.Contains(r.URL.Path, "helm") {
+				kind, resource = "HelmRelease", "helmreleases"
+			}
+			_, _ = fmt.Fprintf(w, `{"kind":"APIResourceList","groupVersion":%q,"resources":[{"name":%q,"kind":%q,"namespaced":true}]}`,
+				strings.TrimPrefix(r.URL.Path, "/apis/"), resource, kind)
+			return
+		case "/apis/kustomize.toolkit.fluxcd.io/v1/kustomizations", "/apis/helm.toolkit.fluxcd.io/v2/helmreleases":
+			kind := "Kustomization"
+			if strings.Contains(r.URL.Path, "helm") {
+				kind = "HelmRelease"
+			}
+			items := api.flux[kind]
+			if items == nil {
+				items = []object{}
+			}
+			_ = json.NewEncoder(w).Encode(object{"apiVersion": "v1", "kind": "List", "items": items})
 			return
 		}
 		key := routeKey(r.URL.Path)
@@ -297,8 +349,19 @@ type liveRun struct {
 			OmittedRBAC   int `json:"omittedRbac"`
 			OmittedPolicy int `json:"omittedPolicy"`
 			NotApplied    int `json:"notApplied"`
-			HelmHooks     int `json:"helmHooks"`
-			Releases      []struct {
+			DeletedRBAC   int `json:"deletedRbac"`
+			DeletedPolicy int `json:"deletedPolicy"`
+			Unreadable    int `json:"inventoryUnreadable"`
+
+			NoFluxOwner     bool `json:"noFluxOwner"`
+			OptOutUnchecked int  `json:"optOutUnchecked"`
+			HeldBack        []struct{ Kind, Namespace, Name, Reason string }
+			NoInventory     []struct{ Kind, Namespace, Name string }
+
+			HelmHooks                int    `json:"helmHooks"`
+			DeletionsFromInventories bool   `json:"deletionsFromInventories"`
+			DeletionsUnavailable     string `json:"deletionsUnavailable"`
+			Releases                 []struct {
 				Namespace, Name, Method string
 				Approximate             bool
 			} `json:"releases"`
@@ -367,7 +430,7 @@ func TestLiveDiffShowsCreatedAndChangedKustomizationObjects(t *testing.T) {
 
 	for _, want := range []string{
 		"Live diff against the cluster at `" + api.server.URL + "`",
-		"**1 created / 2 changed / deletions not shown**",
+		"**1 created / 2 changed / 0 deleted**",
 		"| 🟡 changed | Deployment | `fixture/web` | Kustomization flux-system/apps | spec.replicas |",
 		"| 🟢 created | ConfigMap | `fixture/added` | Kustomization flux-system/apps | added |",
 		"spec.replicas:\n- 3\n+ 1",
@@ -539,7 +602,7 @@ func TestLiveDiffReportsAMatchingClusterAsNoChanges(t *testing.T) {
 	api := newFakeAPI(t, map[string]object{"configmaps/fixture/settings": stored(ldConfigMap("fixture", "settings", "head"), "4")})
 	run := runLive(t, api, owned(apps, ldConfigMap("fixture", "settings", "head")))
 	require.Zero(t, run.code, run.stderr)
-	require.Contains(t, run.stdout, "No created or changed objects. Deletions are not shown")
+	require.Contains(t, run.stdout, "No changes. The cluster already matches the rendered objects, and every object in the Flux inventories is still in the head.")
 	require.Equal(t, "ok", run.changes.Status)
 }
 
@@ -553,60 +616,200 @@ func TestLiveDiffIsSkippedInOfflineMode(t *testing.T) {
 	require.NotContains(t, readFile(t, filepath.Join(dir, "changes.json")), "liveDiff")
 }
 
-func TestLiveDiffWithoutABaseSaysDeletionsAreNotShown(t *testing.T) {
+func secretObject(namespace, name string, labels object) object {
+	meta := object{"name": name, "namespace": namespace}
+	if labels != nil {
+		meta["labels"] = labels
+	}
+	return object{"apiVersion": "v1", "kind": "Secret", "metadata": meta, "data": object{"token": "c2VjcmV0LWNhbmFyeQ=="}, "stringData": object{"token": "secret-canary"}}
+}
+
+type rowKey struct{ action, kind, namespace, name, source, owner string }
+
+func rowsOf(run liveRun) []rowKey {
+	var rows []rowKey
+	for _, c := range run.changes.Changes {
+		rows = append(rows, rowKey{c.Action, c.Kind, c.Namespace, c.Name, c.Source, c.Owner.Kind + " " + c.Owner.Namespace + "/" + c.Owner.Name})
+	}
+	return rows
+}
+
+func TestLiveDeletionsComeFromTheFluxInventories(t *testing.T) {
+	api := newFakeAPI(t, map[string]object{
+		"configmaps/fixture/settings":   stored(ldConfigMap("fixture", "settings", "head"), "4"),
+		"configmaps/fixture/chart-live": helmStored("chart", ldConfigMap("fixture", "chart-live", "head"), "6", "Apply"),
+	})
+	api.serveInventories(
+		inventoryOf("Kustomization", "flux-system", "apps",
+			"fixture_settings__ConfigMap",
+			"fixture_gone__ConfigMap",
+			"fixture_old-secret__Secret",
+			"fixture_listed__Secret",
+			"_old-namespace__Namespace",
+			"_system__reader_rbac.authorization.k8s.io_ClusterRole",
+			"_limits_admissionregistration.k8s.io_ValidatingAdmissionPolicy",
+		),
+		inventoryOf("HelmRelease", "fixture", "chart", "fixture_chart-cm__ConfigMap"),
+		inventoryOf("Kustomization", "flux-system", "elsewhere", "fixture_unrelated__ConfigMap"),
+	)
+	run := runLiveWith(t, api, liveOptions{
+		rendered: []object{
+			owned(apps, ldConfigMap("fixture", "settings", "head")),
+			helmOwned("chart", ldConfigMap("fixture", "chart-live", "head")),
+		},
+		headSecrets: []object{secretObject("fixture", "kept", nil), secretObject("fixture", "listed", nil)},
+	})
+
+	require.Zero(t, run.code, run.stderr)
+	require.Equal(t, "ok", run.changes.Status)
+	require.ElementsMatch(t, []rowKey{
+		{"deleted", "ConfigMap", "fixture", "gone", "live", "Kustomization flux-system/apps"},
+		{"deleted", "Secret", "fixture", "old-secret", "live", "Kustomization flux-system/apps"},
+		{"deleted", "Namespace", "", "old-namespace", "live", "Kustomization flux-system/apps"},
+		{"deleted", "ConfigMap", "fixture", "chart-cm", "live", "HelmRelease fixture/chart"},
+		{"created", "Secret", "fixture", "kept", "live", " /"},
+	}, rowsOf(run), "an object in an inventory and in the head is not reported, nor is an owner that the head does not render")
+	require.Equal(t, 1, run.changes.LiveDiff.DeletedRBAC)
+	require.Equal(t, 1, run.changes.LiveDiff.DeletedPolicy)
+	require.True(t, run.changes.LiveDiff.DeletionsFromInventories)
+
+	require.Contains(t, run.stdout, "Deletions and Secret rows come from the Flux inventories.")
+	require.Contains(t, run.stdout, "RBAC objects deleted but not listed: 1. Admission policy objects deleted but not listed: 1.")
+	require.Contains(t, run.stdout, "**1 created / 0 changed / 4 deleted**")
+	require.Contains(t, run.stdout, "| 🔴 deleted | Secret | `fixture/old-secret` |")
+	require.Contains(t, run.stdout, "| 🔴 deleted | Namespace | `old-namespace` |")
+	require.NotContains(t, run.stdout, "Deletions are not shown")
+	for _, leaked := range []string{"secret-canary", "c2VjcmV0LWNhbmFyeQ==", "sops-canary"} {
+		require.NotContains(t, run.stdout, leaked)
+		require.NotContains(t, readFile(t, filepath.Join(run.dir, "changes.json")), leaked)
+	}
+}
+
+func TestLiveDeletionsNeverTouchSecretsInTheCluster(t *testing.T) {
+	api := newFakeAPI(t, nil)
+	api.serveInventories(inventoryOf("Kustomization", "flux-system", "apps", "fixture_old-secret__Secret"))
+	run := runLiveWith(t, api, liveOptions{rendered: []object{owned(apps, ldConfigMap("fixture", "settings", "head"))}})
+	require.Zero(t, run.code, run.stderr)
+	require.Contains(t, rowsOf(run), rowKey{"deleted", "Secret", "fixture", "old-secret", "live", "Kustomization flux-system/apps"})
+	for _, request := range api.seen() {
+		require.NotContains(t, request.path, "secrets", "a deleted Secret is known by identity only")
+	}
+}
+
+func TestLiveDeletionsDoNotReportAnObjectThatMovedOrIsACRDInTheHead(t *testing.T) {
+	api := newFakeAPI(t, map[string]object{"configmaps/fixture/moved": stored(ldConfigMap("fixture", "moved", "base"), "4")})
+	api.serveInventories(inventoryOf("Kustomization", "flux-system", "legacy",
+		"fixture_moved__ConfigMap",
+		"_foos.example.test_apiextensions.k8s.io_CustomResourceDefinition",
+		"_bars.example.test_apiextensions.k8s.io_CustomResourceDefinition",
+	), inventoryOf("Kustomization", "flux-system", "apps"))
+	crd := object{"apiVersion": "apiextensions.k8s.io/v1", "kind": "CustomResourceDefinition", "metadata": object{"name": "foos.example.test"}}
+	run := runLiveWith(t, api, liveOptions{
+		rendered: []object{
+			owned(apps, ldConfigMap("fixture", "moved", "head")),
+			owned(object{"name": "legacy", "namespace": "flux-system"}, ldConfigMap("fixture", "other", "head")),
+		},
+		headSecrets: []object{crd},
+	})
+	require.Zero(t, run.code, run.stderr)
+	var deletions []string
+	for _, row := range rowsOf(run) {
+		if row.action == "deleted" {
+			deletions = append(deletions, row.name)
+		}
+	}
+	require.Equal(t, []string{"bars.example.test"}, deletions, "the moved ConfigMap and the CRD that the head renders are not deleted")
+}
+
+func TestLiveDeletionsListADeletedWorkloadInTheRolloutSection(t *testing.T) {
+	api := newFakeAPI(t, nil)
+	api.serveInventories(inventoryOf("Kustomization", "flux-system", "apps", "fixture_web_apps_Deployment"))
+	run := runLiveWith(t, api, liveOptions{rendered: []object{owned(apps, ldConfigMap("fixture", "settings", "head"))}})
+	require.Zero(t, run.code, run.stderr)
+	require.Contains(t, rowsOf(run), rowKey{"deleted", "Deployment", "fixture", "web", "live", "Kustomization flux-system/apps"})
+	require.Contains(t, run.stdout, "fixture/web")
+	require.Contains(t, run.stdout, "### Rollout impact\n\n1 deleted\n\n- 🗑️ Deployment `fixture/web` deleted", "a deleted workload counts in the rollout summary")
+	require.NotContains(t, run.stdout, "null", "an object known by identity has no content to show")
+}
+
+func TestLiveDeletionsReportAnInventoryEntryItCannotRead(t *testing.T) {
+	api := newFakeAPI(t, nil)
+	api.serveInventories(inventoryOf("Kustomization", "flux-system", "apps", "nonsense", "fixture_gone__ConfigMap"))
+	run := runLiveWith(t, api, liveOptions{rendered: []object{owned(apps, ldConfigMap("fixture", "settings", "head"))}})
+	require.Zero(t, run.code, run.stderr)
+	require.Equal(t, 1, run.changes.LiveDiff.Unreadable)
+	require.Equal(t, "partial", run.changes.Status, "an entry that cannot be read may hide a deletion")
+	require.Contains(t, run.stdout, "1 inventory entry could not be read")
+}
+
+func TestLiveDeletionsWithoutReadableInventoriesSayDeletionsAreNotShown(t *testing.T) {
 	api := newFakeAPI(t, map[string]object{
 		"configmaps/fixture/settings": stored(ldConfigMap("fixture", "settings", "head"), "4"),
 		"configmaps/fixture/gone":     stored(ldConfigMap("fixture", "gone", "head"), "5"),
 	})
+	api.noFlux = true
 	run := runLive(t, api, owned(apps, ldConfigMap("fixture", "settings", "head")))
 
 	require.Zero(t, run.code, run.stderr)
-	require.Contains(t, run.stdout, "Deletions are not shown until live deletions land: pass `--base` (or FLUXPLAN_BASE) to list them from the base comparison.")
+	require.Equal(t, "partial", run.changes.Status)
+	require.Equal(t, "the cluster does not serve this kind", run.changes.LiveDiff.DeletionsUnavailable)
+	require.False(t, run.changes.LiveDiff.DeletionsFromInventories)
+	require.Contains(t, run.stdout, "Deletions are not shown, because the Flux inventories could not be read (the cluster does not serve this kind). Pass `--base` (or FLUXPLAN_BASE) to list them from the base comparison.")
 	require.NotContains(t, run.stdout, "0 deleted", "a count of zero deletions would claim that nothing is deleted")
 	require.NotContains(t, run.stdout, "No changes. The cluster already matches the rendered objects.")
 	require.Contains(t, run.stdout, "No created or changed objects. Deletions are not shown, so this is not a statement that nothing will be pruned.")
 }
 
-func TestLiveDiffWithABaseListsDeletionsAndSecretRowsFromTheBase(t *testing.T) {
+func TestLiveDeletionsFallBackToTheBaseWhenTheInventoriesCannotBeRead(t *testing.T) {
+	api := newFakeAPI(t, map[string]object{"configmaps/fixture/settings": stored(ldConfigMap("fixture", "settings", "base"), "4")})
+	api.noFlux = true
+	other := object{"name": "legacy", "namespace": "flux-system"}
+	diff := fmt.Sprintf(`[{"changes":[{"status":"removed","apiVersion":"v1","kind":"ConfigMap","namespace":"fixture","name":"gone",`+
+		`"parent":{"kind":"Kustomization","namespace":%q,"name":%q},"old":{"data":{"mode":"base"}}}]}]`, other["namespace"], other["name"])
+	run := runLiveWith(t, api, liveOptions{
+		base: "main", diff: diff,
+		rendered:    []object{owned(apps, ldConfigMap("fixture", "settings", "head"))},
+		headSecrets: []object{secretObject("fixture", "new-secret", nil)},
+	})
+	require.Zero(t, run.code, run.stderr)
+	require.Equal(t, "partial", run.changes.Status)
+	require.ElementsMatch(t, []rowKey{
+		{"changed", "ConfigMap", "fixture", "settings", "live", "Kustomization flux-system/apps"},
+		{"deleted", "ConfigMap", "fixture", "gone", "base", "Kustomization flux-system/legacy"},
+		{"created", "Secret", "fixture", "new-secret", "base", "Kustomization /"},
+	}, rowsOf(run), "the base comparison supplies the deletions and the Secret rows")
+	require.Contains(t, run.stdout, "Deletions and Secret rows come from the offline comparison with base `main`, because the Flux inventories could not be read (the cluster does not serve this kind).")
+}
+
+func TestLiveDeletionsIgnoreTheBaseComparisonOnceTheInventoriesAreRead(t *testing.T) {
 	api := newFakeAPI(t, map[string]object{
 		"configmaps/fixture/settings": stored(ldConfigMap("fixture", "settings", "base"), "4"),
 		"configmaps/fixture/moved":    stored(ldConfigMap("fixture", "moved", "base"), "5"),
 	})
-	secret := func(name string) object {
-		return object{"apiVersion": "v1", "kind": "Secret", "metadata": object{"name": name, "namespace": "fixture"}}
-	}
-	other := object{"name": "legacy", "namespace": "flux-system"}
-	removed := func(name string, parent object) string {
+	api.serveInventories(inventoryOf("Kustomization", "flux-system", "legacy", "fixture_gone__ConfigMap", "fixture_moved__ConfigMap"))
+	legacy := object{"namespace": "flux-system", "name": "legacy"}
+	removed := func(name string) string {
 		return fmt.Sprintf(`{"status":"removed","apiVersion":"v1","kind":"ConfigMap","namespace":"fixture","name":%q,`+
-			`"parent":{"kind":"Kustomization","namespace":%q,"name":%q},"old":{"data":{"mode":"base"}}}`,
-			name, parent["namespace"], parent["name"])
+			`"parent":{"kind":"Kustomization","namespace":%q,"name":%q},"old":{"data":{"mode":"base"}}}`, name, legacy["namespace"], legacy["name"])
 	}
-	diff := `[{"changes":[` + removed("gone", other) + `,` + removed("moved", other) + `]}]`
+	diff := `[{"changes":[` + removed("gone") + `,` + removed("moved") + `,` + removed("ghost") + `]}]`
 	run := runLiveWith(t, api, liveOptions{
-		base:        "main",
-		diff:        diff,
-		rendered:    []object{owned(apps, ldConfigMap("fixture", "settings", "head")), owned(apps, ldConfigMap("fixture", "moved", "head"))},
-		headSecrets: []object{secret("new-secret")},
-		baseSecrets: []object{secret("old-secret")},
+		base: "main", diff: diff,
+		rendered:    []object{owned(apps, ldConfigMap("fixture", "settings", "head")), owned(apps, ldConfigMap("fixture", "moved", "head")), owned(legacy, ldConfigMap("fixture", "stays", "head"))},
+		headSecrets: []object{secretObject("fixture", "new-secret", nil)},
+		baseSecrets: []object{secretObject("fixture", "old-secret", nil)},
 	})
-
 	require.Zero(t, run.code, run.stderr)
-	type row struct{ action, kind, name, source, owner string }
-	var rows []row
-	for _, c := range run.changes.Changes {
-		rows = append(rows, row{c.Action, c.Kind, c.Name, c.Source, c.Owner.Name})
-	}
-	require.ElementsMatch(t, []row{
-		{"changed", "ConfigMap", "settings", "live", "apps"},
-		{"changed", "ConfigMap", "moved", "live", "apps"},
-		{"deleted", "ConfigMap", "gone", "base", "legacy"},
-		{"created", "Secret", "new-secret", "base", ""},
-		{"deleted", "Secret", "old-secret", "base", ""},
-	}, rows, "an object that moved to another Kustomization is not deleted")
-	require.Contains(t, run.stdout, "Deletions and Secret rows come from the offline comparison with base `main`.")
-	require.NotContains(t, run.stdout, "Deletions are not shown")
-	require.Contains(t, run.stdout, "| 🔴 deleted | ConfigMap | `fixture/gone` | Kustomization flux-system/legacy | removed |")
-	require.NotContains(t, run.stdout, "deleted | ConfigMap | `fixture/moved`")
+	require.Equal(t, "ok", run.changes.Status)
+	require.ElementsMatch(t, []rowKey{
+		{"changed", "ConfigMap", "fixture", "settings", "live", "Kustomization flux-system/apps"},
+		{"changed", "ConfigMap", "fixture", "moved", "live", "Kustomization flux-system/apps"},
+		{"created", "ConfigMap", "fixture", "stays", "live", "Kustomization flux-system/legacy"},
+		{"deleted", "ConfigMap", "fixture", "gone", "live", "Kustomization flux-system/legacy"},
+		{"created", "Secret", "fixture", "new-secret", "live", " /"},
+	}, rowsOf(run), "base rows are not used: ghost is not in an inventory, old-secret is not either, and moved is rendered")
+	require.Contains(t, run.stdout, "Deletions and Secret rows come from the Flux inventories.")
+	require.NotContains(t, run.stdout, "offline comparison")
 }
 
 func TestLiveDiffKeepsTheNoteAboutOmittedChecksumsAndChartMetadata(t *testing.T) {

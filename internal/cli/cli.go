@@ -245,7 +245,10 @@ func checkRender(binary, path string, restrictEgress bool, env []string, stderr 
 			applyLiveDiff(api, binary, path, restrictEgress, env, supply.files, result, true)
 		}
 		checkRollout(binary, path, restrictEgress, env, supply.files, result)
-		rows, err := renderSecretChanges(binary, path, basePath, baseErr, restrictEgress, env, supply.files)
+		var rows []change
+		if result.LiveDiff == nil || !result.LiveDiff.DeletionsFromInventories {
+			rows, err = renderSecretChanges(binary, path, basePath, baseErr, restrictEgress, env, supply.files)
+		}
 		if err != nil {
 			if result.Status == "ok" {
 				result.Status = "partial"
