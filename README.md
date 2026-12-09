@@ -177,7 +177,21 @@ means client-side. For a client-side release, or when the method cannot be
 determined, a field that the chart removed can still be live and show as
 unchanged. Those rows are marked `(approximate)` next to the HelmRelease in the
 summary and the drill-down. A release with no live objects is all created rows
-and is exact.
+and is exact, but one whose live objects could not be read is `unknown`. A
+rendered HelmRelease with `spec.upgrade.serverSideApply: disabled` is
+client-side, whatever the managed fields say, because helm-controller reads the
+last release's method only for `auto`. fluxplan copies the metadata that Helm
+adds to every object it applies (the `meta.helm.sh/release-name` and
+`meta.helm.sh/release-namespace` annotations and the
+`app.kubernetes.io/managed-by` label) from the live object into the dry-run
+object, since flate's render has none of it and a server-side apply would
+otherwise show it as removed. One warning line names the approximate releases
+that have rows, at most five, and the rest are counted.
+
+Helm hook objects (`helm.sh/hook`) are not compared and are counted: flate gives
+them no owner labels, helm-controller does not apply them, and Helm usually
+deletes them after they run, so a comparison would list them as created on
+every run. The report says "Helm hooks not compared: N".
 
 Objects that Flux does not apply are counted and not compared:
 `kustomize.toolkit.fluxcd.io/ssa: Ignore`, `ssa: IfNotPresent` on an object that

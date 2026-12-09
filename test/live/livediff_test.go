@@ -250,7 +250,7 @@ func TestLiveDiffTellsHelmReleaseApplyMethodsApart(t *testing.T) {
 			"an approximate diff cannot see a field that the chart removed")
 	}
 	require.True(t, strings.Contains(report.text, "(approximate)"), report.text)
-	require.Contains(t, report.text, "HelmRelease `fixture/csa` cannot be compared exactly")
+	require.Contains(t, report.text, "HelmReleases `fixture/csa` and `fixture/unknown` cannot be compared exactly")
 	require.Empty(t, report.LiveDiff.Failed, report.text)
 	require.Equal(t, "ok", report.Status)
 }

@@ -6,7 +6,12 @@ kind: ConfigMap
 metadata:
   name: ssa-cm
   namespace: fixture
+  # What Helm adds to every object it applies. flate's render has none of it.
+  annotations:
+    meta.helm.sh/release-name: ssa
+    meta.helm.sh/release-namespace: fixture
   labels:
+    app.kubernetes.io/managed-by: Helm
     helm.toolkit.fluxcd.io/name: ssa
     helm.toolkit.fluxcd.io/namespace: fixture
 data:
