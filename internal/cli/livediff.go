@@ -38,6 +38,7 @@ var liveDiffTimeout = 5 * time.Minute
 type liveAPI interface {
 	Get(ctx context.Context, obj *unstructured.Unstructured) (*unstructured.Unstructured, error)
 	DryRunApply(ctx context.Context, obj *unstructured.Unstructured, manager string) (*unstructured.Unstructured, error)
+	Inventories(ctx context.Context) ([]cluster.Inventory, error)
 }
 
 var _ liveAPI = (*cluster.Client)(nil)
@@ -57,7 +58,15 @@ type liveDiffReport struct {
 	OmittedPolicy int           `json:"omittedPolicy"`
 	Releases      []liveRelease `json:"releases,omitempty"`
 	NotApplied    int           `json:"notApplied"`
-	Failed        []liveFailure `json:"failed,omitempty"`
+	DeletedRBAC   int           `json:"deletedRbac"`
+	DeletedPolicy int           `json:"deletedPolicy"`
+	Unreadable    int           `json:"inventoryUnreadable"`
+	// DeletionsFromInventories is true when the deletions and Secret rows
+	// come from the Flux inventories. Otherwise DeletionsUnavailable says why
+	// they could not be read.
+	DeletionsFromInventories bool          `json:"deletionsFromInventories"`
+	DeletionsUnavailable     string        `json:"deletionsUnavailable,omitempty"`
+	Failed                   []liveFailure `json:"failed,omitempty"`
 }
 
 // helmMethod is how helm-controller applies a release.
@@ -139,11 +148,9 @@ const (
 // read or sent. A server-side dry run of RBAC objects needs escalate and bind,
 // and the CI identity has neither. Admission policies are what denies live
 // writes, so they are not applied to a cluster either.
-func omitted(apiVersion, kind string) omission {
-	group, _, hasVersion := strings.Cut(apiVersion, "/")
-	if !hasVersion {
-		group = ""
-	}
+func omitted(apiVersion, kind string) omission { return omittedKind(groupOf(apiVersion), kind) }
+
+func omittedKind(group, kind string) omission {
 	switch {
 	case group == "" && kind == "Secret":
 		return omitSecret
@@ -465,6 +472,11 @@ func applyLiveDiff(api liveAPI, binary, path string, restrictEgress bool, env, s
 	if offlineRows {
 		keepOfflineRows(r, rendered)
 	}
+	if readDeletions(ctx, api, binary, path, restrictEgress, env, supply, rendered, r, &info) && offlineRows {
+		// The inventories are what Flux prunes by, so the base comparison's
+		// deletions are not used. Its rows are gone: only deletions were kept.
+		r.Changes = slices.DeleteFunc(r.Changes, func(row change) bool { return row.Source == sourceBase })
+	}
 	r.Changes = append(r.Changes, rows...)
 	r.rolloutOnly = append(r.rolloutOnly, rolloutOnly...)
 	sortChanges(r)
@@ -477,6 +489,7 @@ func applyLiveDiff(api liveAPI, binary, path string, restrictEgress bool, env, s
 
 func (info liveDiffReport) markdown() string {
 	var out strings.Builder
+	info.deletionsMarkdown(&out)
 	for _, release := range info.Releases {
 		if !release.Approximate {
 			continue

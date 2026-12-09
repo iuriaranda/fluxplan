@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: obsolete
+  namespace: fixture
+data:
+  mode: base

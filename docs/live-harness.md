@@ -17,8 +17,11 @@ requests.
 - The fixture repository: `test/live/testdata/fixture/base` is committed to a
   fresh git repository, pushed to the registry with `flux push artifact` and
   the revision `main@sha1:<commit>`, and reconciled by the `apps`
-  Kustomization from `test/live/testdata/sync.yaml`. It holds a Namespace, a
-  ConfigMap and a Deployment with zero replicas. After Flux is ready, the
+  Kustomization from `test/live/testdata/sync.yaml`. It holds a Namespace, two
+  ConfigMaps, a Deployment with zero replicas and a Secret that holds a
+  placeholder and no credential. The head checkouts of the live tests keep all
+  of them, except in the tests that delete resources, which drop some. The
+  `apps` Kustomization's `status.inventory` lists all of them. After Flux is ready, the
   harness scales the Deployment to two replicas as a HorizontalPodAutoscaler
   would, so a field manager other than `kustomize-controller` owns
   `spec.replicas`. The seed also applies one ConfigMap for each of three

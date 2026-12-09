@@ -51,6 +51,8 @@ func renderReport(r report, limits commentLimits) (posted, full string) {
 		if len(r.Changes) == 0 {
 			if liveWithoutBase(r) {
 				out.WriteString("No created or changed objects. Deletions are not shown, so this is not a statement that nothing will be pruned.\n")
+			} else if r.LiveDiff != nil && r.LiveDiff.DeletionsFromInventories {
+				out.WriteString("No changes. The cluster already matches the rendered objects, and every object in the Flux inventories is still in the head.\n")
 			} else if r.LiveDiff != nil {
 				out.WriteString("No changes. The cluster already matches the rendered objects, and the base comparison has no deletions.\n")
 			} else {
@@ -70,7 +72,7 @@ func renderReport(r report, limits commentLimits) (posted, full string) {
 	if len(r.Changes) > 0 {
 		var lastOwner string
 		for _, row := range r.Changes {
-			if isSecretRow(row) {
+			if isSecretRow(row) || row.identityOnly {
 				continue
 			}
 			var header strings.Builder
@@ -100,10 +102,15 @@ func writeDiffHeader(out *strings.Builder, r report) {
 		fmt.Fprintf(out, "Base %s · offline\n\n", inlineCode(r.Base))
 	} else {
 		fmt.Fprintf(out, "Live diff against the cluster at %s.", inlineCode(r.Live.host))
-		if r.Base != "" {
-			fmt.Fprintf(out, " Deletions and Secret rows come from the offline comparison with base %s.", inlineCode(r.Base))
-		} else {
-			out.WriteString(" Deletions are not shown until live deletions land: pass `--base` (or FLUXPLAN_BASE) to list them from the base comparison.")
+		switch {
+		case r.LiveDiff.DeletionsFromInventories:
+			out.WriteString(" Deletions and Secret rows come from the Flux inventories.")
+		case r.Base != "":
+			fmt.Fprintf(out, " Deletions and Secret rows come from the offline comparison with base %s, because the Flux inventories could not be read (%s).",
+				inlineCode(r.Base), plain(r.LiveDiff.DeletionsUnavailable))
+		default:
+			fmt.Fprintf(out, " Deletions are not shown, because the Flux inventories could not be read (%s). Pass `--base` (or FLUXPLAN_BASE) to list them from the base comparison.",
+				plain(r.LiveDiff.DeletionsUnavailable))
 		}
 		out.WriteString("\n\n")
 	}
@@ -120,7 +127,9 @@ func writeDiffHeader(out *strings.Builder, r report) {
 }
 
 // liveWithoutBase is a live diff with nothing to take deletions from.
-func liveWithoutBase(r report) bool { return r.LiveDiff != nil && r.Base == "" }
+func liveWithoutBase(r report) bool {
+	return r.LiveDiff != nil && r.Base == "" && !r.LiveDiff.DeletionsFromInventories
+}
 
 func actionLabel(a action) string {
 	return map[action]string{created: "🟢", changed: "🟡", deleted: "🔴"}[a] + " " + string(a)

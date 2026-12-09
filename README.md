@@ -185,17 +185,33 @@ already exists, and `kustomize.toolkit.fluxcd.io/reconcile: disabled`, each as a
 annotation or a label. An object marked `IfNotPresent` that is missing is still
 a created row. These markers do not apply to HelmRelease-owned objects.
 
-Without `--base`, the live diff does not show deletions, and the report says so
-instead of counting zero. Live deletions come with the Flux inventory work. With
-`--base`, deletions and Secret rows come from the offline comparison. An object
-that the head moves to another Kustomization is not a deletion, so the base
-comparison's deleted row is dropped when the head still renders it. Each row in
-`changes.json` has a `source` of `live` or `base`.
+Deletions come from the Flux inventories. fluxplan lists every Kustomization
+(`status.inventory`) and every HelmRelease (`status.inventory`, Flux 2.8 and
+later) and reports an object that an inventory lists and the head no longer
+renders as deleted, with the owner that applied it. An inventory entry has a
+namespace, a name, a group and a kind and no content, so a deleted row is known
+by identity and has no drill-down. Secrets are included the same way, by
+identity, and a Secret that the head adds and that no inventory lists is a
+created row. fluxplan never reads a Secret in the cluster. Deleted Role,
+ClusterRole, RoleBinding and ClusterRoleBinding objects and deleted admission
+policy objects are counted and not listed. A cluster-scoped kind has no
+namespace. CustomResourceDefinitions are compared by identity too, so a CRD that
+the head still renders is not a deletion.
+
+Only the owners that the head renders are compared, because an inventory of a
+Kustomization that is not in the render describes something the checkout does
+not. An object that the head moves to another owner is not a deletion. An
+inventory entry that cannot be parsed makes `status` `partial`. When the
+inventories cannot be read, for example because the CI identity cannot list
+Kustomizations, `status` is `partial` and the report says why. With `--base`,
+the deletions and the Secret rows then come from the offline comparison as
+before, and without it no deletions are shown. A head that renders no Flux owner
+compares nothing. Each row in `changes.json` has a `source` of `live` or `base`.
 
 An object that cannot be compared, for example because the cluster refuses the
 dry run, is listed with a fixed reason and sets `status` to `partial`. The CI
-identity needs `create` and `patch` for the kinds that it compares. The
-transport guard still allows only reads and dry-run applies.
+identity needs `create` and `patch` for the kinds that it compares, and `list`
+for Kustomizations and HelmReleases. The transport guard still allows only reads and dry-run applies.
 
 Known gap: when kustomize-controller applies, it also takes over fields that
 `kubectl` and `before-first-apply` own, so it reverts a change made with
@@ -380,7 +396,8 @@ first place:
   contains no SOPS or age code and never decrypts anything.
 - **Live mode never reads Secret contents.** The cluster guard blocks every
   request whose path names core Secrets, for every method, including a
-  server-side dry-run apply.
+  server-side dry-run apply. A deleted Secret is known from a Flux inventory,
+  by name only.
 - **flate runs with a scrubbed environment.** fluxplan passes flate only
   `PATH`, `HOME`, the temporary directory, locale and proxy variables, the TLS
   certificate locations and a few config and cache directories. Variables such

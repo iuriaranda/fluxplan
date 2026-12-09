@@ -51,13 +51,14 @@ func writeFile(t *testing.T, path, content string) {
 
 // headCheckout writes a head revision of the fixture: the base with the given
 // ConfigMap mode, Deployment replicas and image, a new ConfigMap and a Role.
+// Everything the base has is still there, so nothing is deleted.
 func headCheckout(t *testing.T, mode string, replicas int, image string) string {
 	t.Helper()
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, "kustomization.yaml"), "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - apps.yaml\n")
 	writeFile(t, filepath.Join(root, "apps.yaml"), fluxKustomization(t))
 	base := filepath.Join("testdata", "fixture", "base", "apps")
-	for _, name := range []string{"namespace.yaml", "settings.yaml", "deployment.yaml"} {
+	for _, name := range []string{"namespace.yaml", "settings.yaml", "deployment.yaml", "secret.yaml", "obsolete.yaml"} {
 		data, err := os.ReadFile(filepath.Join(base, name))
 		require.NoError(t, err)
 		writeFile(t, filepath.Join(root, "apps", name), string(data))
@@ -72,7 +73,7 @@ func headCheckout(t *testing.T, mode string, replicas int, image string) string 
 	writeFile(t, filepath.Join(apps, "added.yaml"), "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: added\n  namespace: fixture\ndata:\n  mode: new\n")
 	writeFile(t, filepath.Join(apps, "role.yaml"), "apiVersion: rbac.authorization.k8s.io/v1\nkind: Role\nmetadata:\n  name: reader\n  namespace: fixture\nrules: []\n")
 	writeFile(t, filepath.Join(apps, "kustomization.yaml"),
-		"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - namespace.yaml\n  - settings.yaml\n  - deployment.yaml\n  - added.yaml\n  - role.yaml\n")
+		"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - namespace.yaml\n  - settings.yaml\n  - deployment.yaml\n  - secret.yaml\n  - obsolete.yaml\n  - added.yaml\n  - role.yaml\n")
 	return root
 }
 
@@ -88,7 +89,8 @@ type liveRow struct {
 	Name        string `json:"name"`
 	WhatChanged string `json:"whatChanged"`
 	Owner       struct {
-		Approximate bool `json:"approximate"`
+		Kind, Namespace, Name string
+		Approximate           bool `json:"approximate"`
 	} `json:"owner"`
 	Edits []struct {
 		Path   string `json:"path"`
@@ -103,9 +105,11 @@ type liveReport struct {
 	Live     struct{ Status string } `json:"live"`
 	Changes  []liveRow               `json:"changes"`
 	LiveDiff struct {
-		Compared      int `json:"compared"`
-		OmittedRBAC   int `json:"omittedRbac"`
-		OmittedPolicy int `json:"omittedPolicy"`
+		Compared      int  `json:"compared"`
+		OmittedRBAC   int  `json:"omittedRbac"`
+		OmittedPolicy int  `json:"omittedPolicy"`
+		DeletedRBAC   int  `json:"deletedRbac"`
+		FromInventory bool `json:"deletionsFromInventories"`
 		Releases      []struct {
 			Name, Method string
 			Approximate  bool
@@ -113,6 +117,7 @@ type liveReport struct {
 		Failed []struct{ Kind, Namespace, Name, Reason string } `json:"failed"`
 	} `json:"liveDiff"`
 	text string
+	raw  string
 }
 
 func (r liveReport) row(kind, name string) *liveRow {
@@ -136,7 +141,7 @@ func runFluxplan(t *testing.T, head string) liveReport {
 	require.NoError(t, err, "fluxplan wrote no report: %s", stderr.String())
 	var report liveReport
 	require.NoError(t, json.Unmarshal(data, &report))
-	report.text = stdout.String()
+	report.text, report.raw = stdout.String(), string(data)
 	require.Zero(t, code, "fluxplan failed:\n%s\n%s", report.text, stderr.String())
 	require.Equal(t, "ok", report.Live.Status, report.text)
 	return report
@@ -253,4 +258,68 @@ func TestLiveDiffTellsHelmReleaseApplyMethodsApart(t *testing.T) {
 	require.Contains(t, report.text, "HelmRelease `fixture/csa` cannot be compared exactly")
 	require.Empty(t, report.LiveDiff.Failed, report.text)
 	require.Equal(t, "ok", report.Status)
+}
+
+// dropResources removes files from the head's apps directory and from its
+// kustomization.yaml, as a pull request that deletes them would.
+func dropResources(t *testing.T, root string, names ...string) {
+	t.Helper()
+	kustomization := filepath.Join(root, "apps", "kustomization.yaml")
+	data, err := os.ReadFile(kustomization)
+	require.NoError(t, err)
+	text := string(data)
+	for _, name := range names {
+		require.NoError(t, os.Remove(filepath.Join(root, "apps", name)))
+		require.Contains(t, text, "  - "+name+"\n")
+		text = strings.Replace(text, "  - "+name+"\n", "", 1)
+	}
+	writeFile(t, kustomization, text)
+}
+
+// The apps Kustomization's inventory lists what Flux applied. What the head no
+// longer renders is pruned, so it is reported as deleted, by identity.
+func TestLiveDiffReportsWhatTheRepoNoLongerRendersAsDeleted(t *testing.T) {
+	head := headCheckout(t, "base", 2, "registry.k8s.io/pause:3.10")
+	dropResources(t, head, "secret.yaml", "obsolete.yaml", "namespace.yaml")
+	report := runFluxplan(t, head)
+
+	require.True(t, report.LiveDiff.FromInventory, report.text)
+	obsolete := report.row("ConfigMap", "obsolete")
+	require.NotNil(t, obsolete, report.text)
+	require.Equal(t, "deleted", obsolete.Action)
+	require.Equal(t, "Kustomization", obsolete.Owner.Kind)
+	require.Equal(t, "flux-system", obsolete.Owner.Namespace)
+	require.Equal(t, "apps", obsolete.Owner.Name)
+
+	secret := report.row("Secret", "credentials")
+	require.NotNil(t, secret, report.text)
+	require.Equal(t, "deleted", secret.Action)
+	require.Equal(t, fixtureNamespace, secret.Namespace)
+	require.Empty(t, secret.Edits, "a Secret is reported by identity only")
+
+	namespace := report.row("Namespace", fixtureNamespace)
+	require.NotNil(t, namespace, "a cluster-scoped kind is listed without a namespace:\n"+report.text)
+	require.Equal(t, "deleted", namespace.Action)
+	require.Empty(t, namespace.Namespace)
+
+	require.Nil(t, report.row("ConfigMap", "settings"), "an object in the inventory and in the head is not reported:\n"+report.text)
+	require.Nil(t, report.row("Deployment", "web"), report.text)
+	for _, text := range []string{report.text, report.raw} {
+		require.NotContains(t, text, "fixture-only-placeholder", "no Secret content is read or shown")
+		require.NotContains(t, text, "Zml4dHVyZS1vbmx5LXBsYWNlaG9sZGVy", "no Secret content is read or shown")
+	}
+	require.Equal(t, "ok", report.Status, report.text)
+}
+
+// The test identity has no access to core Secrets, so a Secret row can only
+// come from the inventory. The cluster still has the Secret.
+func TestLiveDiffReadsNoSecretToReportItsDeletion(t *testing.T) {
+	client, _ := guarded(t)
+	_, err := client.CoreV1().Secrets(fixtureNamespace).Get(t.Context(), "credentials", metav1.GetOptions{})
+	require.Error(t, err, "the guard must keep the identity away from Secrets, or this test proves nothing")
+	head := headCheckout(t, "base", 2, "registry.k8s.io/pause:3.10")
+	dropResources(t, head, "secret.yaml")
+	report := runFluxplan(t, head)
+	require.NotNil(t, report.row("Secret", "credentials"), report.text)
+	require.Empty(t, report.LiveDiff.Failed, report.text)
 }
