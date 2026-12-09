@@ -151,7 +151,10 @@ func TestSmallCommentBudget(t *testing.T) {
 	}
 }
 
-func TestTinyBudgetKeepsWholeSummary(t *testing.T) {
+// When even a summary table with no rows does not fit the budget, the comment
+// drops the table rows and says how many rows are in the full report. It can
+// still be over the budget, because the fixed parts alone are.
+func TestTinyBudgetDropsTheSummaryTableRows(t *testing.T) {
 	diff, _ := budgetDiff(t, "configuration line", 5000)
 	code, dir, _, stderr := runOffline(t, diff, []string{"--max-comment-bytes", "500"}, nil)
 	require.Zero(t, code, stderr)
@@ -160,7 +163,10 @@ func TestTinyBudgetKeepsWholeSummary(t *testing.T) {
 	summary, _, found := strings.Cut(full, "\n### Details\n")
 	require.True(t, found)
 	require.Greater(t, len(summary), 500)
-	require.True(t, strings.HasPrefix(comment, summary))
+	require.Contains(t, comment, "\n+3 more in the full report\n")
+	require.NotContains(t, comment, "| ConfigMap | `large` |")
+	require.Contains(t, full, "| ConfigMap | `large` |")
+	require.Less(t, len(comment), len(summary))
 	require.NotContains(t, comment, "### Details")
 	require.Contains(t, comment, "Details section was omitted")
 	require.Contains(t, comment, "`report-full.md` in the workflow artifact")

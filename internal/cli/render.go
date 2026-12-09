@@ -13,6 +13,7 @@ func renderReport(r report, limits commentLimits) (posted, full string) {
 	var details []resourceDetail
 	var out strings.Builder
 	out.WriteString("## fluxplan report\n\nRender check: passed\n\n")
+	var tableAt, tableEnd int
 	writePlaceholderReport(&out, r.Placeholders)
 	validationAt := out.Len()
 	out.WriteString("### Rendered diff\n\n")
@@ -34,14 +35,9 @@ func renderReport(r report, limits commentLimits) (posted, full string) {
 		if r.SecretWarning != "" {
 			fmt.Fprintf(&out, "⚠️ %s\n\n", r.SecretWarning)
 		}
-		if len(r.Changes) > 0 {
-			out.WriteString("| | Kind | Namespace/Name | Owner | What changed |\n| --- | --- | --- | --- | --- |\n")
-			for _, row := range r.Changes {
-				name := inlineCode(resourceName(row.Namespace, row.Name))
-				fmt.Fprintf(&out, "| %s | %s | %s | %s | %s |\n",
-					actionLabel(row.Action), cell(plain(row.Kind)), cell(name), cell(plain(row.Owner.label())), cell(plain(row.WhatChanged)))
-			}
-		}
+		tableAt = out.Len()
+		out.WriteString(renderTable(r.Changes, len(r.Changes)))
+		tableEnd = out.Len()
 		if len(r.Changes) == 0 {
 			out.WriteString("No rendered changes. Kustomizations and HelmReleases render the same as the base branch.\n")
 		}
@@ -72,13 +68,47 @@ func renderReport(r report, limits commentLimits) (posted, full string) {
 			details = append(details, resourceDetail{header.String(), resourceDiff(row)})
 		}
 	}
-	// Validation findings are failures, so they take their room first. The
-	// shortest rollout section stays reserved for the rollout counts.
-	validation, commentFindings, fullFindings := renderValidation(r.Validation, limits.bytes-len(summary)-len(live)-len(renderRollout(r, 0))-len(renderDrain(r)))
-	prefix, suffix := summary[:validationAt]+validation, summary[validationAt:]
-	room := limits.bytes - len(prefix) - len(commentFindings) - len(suffix) - len(live) - len(renderDrain(r))
-	postedSummary := prefix + commentFindings + suffix + fitRollout(r, room) + renderDrain(r) + live
-	fullSummary := prefix + fullFindings + suffix + renderRollout(r, rolloutFullLimit) + renderDrain(r) + live
+	hasTable := r.Base != "" && len(r.Changes) > 0
+	baseWith := func(rows int) string {
+		if !hasTable || rows >= len(r.Changes) {
+			return summary
+		}
+		return summary[:tableAt] + renderTable(r.Changes, rows) + summary[tableEnd:]
+	}
+	// Priority in the posted comment: validation findings, then table rows,
+	// then rollout entries, then drain entries. Validation's room is measured
+	// against a table with no rows and the shortest rollout and drain
+	// sections, so findings get that room before table rows, while the
+	// shortest rollout and drain sections stay reserved.
+	shortestSections := len(live) + len(renderRollout(r, 0)) + len(renderDrain(r, 0))
+	validation, commentFindings, _ := renderValidation(r.Validation, limits.bytes-len(baseWith(0))-shortestSections)
+	postedFor := func(rows int) string {
+		base := baseWith(rows)
+		prefix, suffix := base[:validationAt]+validation, base[validationAt:]
+		room := limits.bytes - len(prefix) - len(commentFindings) - len(suffix) - len(live) - len(renderDrain(r, 0))
+		rollout := fitRollout(r, room)
+		return prefix + commentFindings + suffix + rollout + fitDrain(r, limits.bytes-len(prefix)-len(commentFindings)-len(suffix)-len(live)-len(rollout)) + live
+	}
+	// Keep every table row when the posted summary fits. Otherwise keep the
+	// most rows that fit, with a "+N more" line. When even a table with no
+	// rows does not fit, the comment keeps no rows.
+	rows := len(r.Changes)
+	postedSummary := postedFor(rows)
+	if hasTable && len(postedSummary) > limits.bytes {
+		lo, hi := 0, rows-1
+		rows = 0
+		for lo <= hi {
+			mid := (lo + hi) / 2
+			if len(postedFor(mid)) <= limits.bytes {
+				rows, lo = mid, mid+1
+			} else {
+				hi = mid - 1
+			}
+		}
+		postedSummary = postedFor(rows)
+	}
+	_, _, fullFindings := renderValidation(r.Validation, limits.bytes)
+	fullSummary := summary[:validationAt] + validation + fullFindings + summary[validationAt:] + renderRollout(r, rolloutFullLimit) + renderDrain(r, drainFullLimit) + live
 	return limits.fitReport(postedSummary, fullSummary, details)
 }
 
@@ -216,4 +246,24 @@ func fence(text, language string) string {
 		text += "\n"
 	}
 	return ticks + language + "\n" + text + ticks + "\n"
+}
+
+// renderTable writes the rendered-diff summary table with at most limit rows,
+// followed by a "+N more" line when rows are left out.
+func renderTable(changes []change, limit int) string {
+	if len(changes) == 0 {
+		return ""
+	}
+	var out strings.Builder
+	out.WriteString("| | Kind | Namespace/Name | Owner | What changed |\n| --- | --- | --- | --- | --- |\n")
+	shown := changes[:min(limit, len(changes))]
+	for _, row := range shown {
+		name := inlineCode(resourceName(row.Namespace, row.Name))
+		fmt.Fprintf(&out, "| %s | %s | %s | %s | %s |\n",
+			actionLabel(row.Action), cell(plain(row.Kind)), cell(name), cell(plain(row.Owner.label())), cell(plain(row.WhatChanged)))
+	}
+	if remaining := len(changes) - len(shown); remaining > 0 {
+		fmt.Fprintf(&out, "\n+%d more in the full report\n", remaining)
+	}
+	return out.String()
 }

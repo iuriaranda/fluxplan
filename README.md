@@ -53,9 +53,13 @@ reports show the failure and its reason near the top.
 
 The comment budget counts UTF-8 bytes. fluxplan shortens individual diffs,
 then omits diff bodies or the Details section as needed. Validation findings
-are limited in the comment and may be shortened further to fit. The summary table,
-warnings, and live checks are always included. If the summary alone exceeds
-the budget, `comment.md` contains the complete summary and a notice and can
+are limited in the comment and may be shortened further to fit. Warnings and
+live checks are always included. When the posted summary is over the budget,
+the summary table in `comment.md` keeps the most rows that fit and ends with a
+"+N more in the full report" line. `report-full.md` and `changes.json` keep
+every row. Validation findings get room before table rows, so the table can
+also lose rows to make room for findings. If the summary without table rows is
+still over the budget, `comment.md` keeps no table rows and a notice, and can
 exceed the budget. Long rendering logs keep their first and last lines in `comment.md`, with a marker for the omitted lines.
 `report-full.md` keeps every diff and the full rendering log. Pass the URL of
 the uploaded report artifact with `--report-url` to link to it from truncation
@@ -294,8 +298,7 @@ workloads and drops entries from the end to fit `--max-comment-bytes`, keeping
 the summary counts and an omission note. When the validation summary and the
 rendered diff table already use the whole budget, the comment keeps the counts
 and lists no entries, so the rollout section adds only a few hundred bytes. The
-table itself is never shortened, so a very large diff can still exceed the
-budget. The full report and JSON list up to 200 workloads. Summary counts cover
+summary table is shortened to fit the budget, as described above. The full report and JSON list up to 200 workloads. Summary counts cover
 all findings.
 
 ## Drain safety
@@ -311,9 +314,20 @@ they get their own "Drain safety" note, separate from rollout impact.
 - A DaemonSet has no replica count offline, so it is not listed.
 - A deleted workload is not listed.
 - Whether a PodDisruptionBudget allows no disruptions (`disruptionsAllowed: 0`)
-  needs live status. Offline mode says that this check is skipped.
+  needs live status. Every Drain safety section says so, also when the lookup
+  failed. When the report is offline, the line says the check is skipped in
+  offline mode. When the live check connected to the cluster, the line says the
+  check is not checked yet.
 - If the lookup fails, the note says that PodDisruptionBudgets could not be
-  read, and lists nothing.
+  read, and lists nothing. If no rollout check needed the lookup, the run
+  stays `ok` instead of becoming `partial`.
+- The posted comment lists up to 20 workloads and the full report and
+  `changes.json` up to 200, followed by an "and N more" line. When the comment
+  has no room for a drain entry, it says how many workloads have no
+  PodDisruptionBudget and, when the full report is capped, how many the full
+  report lists.
+  `omittedMissingPodDisruptionBudget` in `changes.json` counts the entries
+  past 200.
 - Drain safety warnings do not fail the run.
 
 `changes.json` has a `drainSafety` object with `missingPodDisruptionBudget`.

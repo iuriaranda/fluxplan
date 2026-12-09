@@ -1,0 +1,263 @@
+{
+  "changes": [
+    {
+      "parent": {
+        "group": "kustomize.toolkit.fluxcd.io",
+        "kind": "Kustomization",
+        "namespace": "flux-system",
+        "name": "apps",
+        "path": "apps"
+      },
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "namespace": "apps",
+      "name": "svc-0000",
+      "status": "changed",
+      "old": {
+        "apiVersion": "apps/v1",
+        "kind": "Deployment",
+        "metadata": {
+          "labels": {
+            "kustomize.toolkit.fluxcd.io/name": "apps",
+            "kustomize.toolkit.fluxcd.io/namespace": "flux-system"
+          },
+          "name": "svc-0000",
+          "namespace": "apps"
+        },
+        "spec": {
+          "replicas": 2,
+          "selector": {
+            "matchLabels": {
+              "app": "svc-0000"
+            }
+          },
+          "template": {
+            "metadata": {
+              "labels": {
+                "app": "svc-0000"
+              }
+            },
+            "spec": {
+              "containers": [
+                {
+                  "image": "x:1",
+                  "name": "c"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "new": {
+        "apiVersion": "apps/v1",
+        "kind": "Deployment",
+        "metadata": {
+          "labels": {
+            "kustomize.toolkit.fluxcd.io/name": "apps",
+            "kustomize.toolkit.fluxcd.io/namespace": "flux-system"
+          },
+          "name": "svc-0000",
+          "namespace": "apps"
+        },
+        "spec": {
+          "replicas": 3,
+          "selector": {
+            "matchLabels": {
+              "app": "svc-0000"
+            }
+          },
+          "template": {
+            "metadata": {
+              "labels": {
+                "app": "svc-0000"
+              }
+            },
+            "spec": {
+              "containers": [
+                {
+                  "image": "x:2",
+                  "name": "c"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "oldChart": "",
+      "newChart": ""
+    },
+    {
+      "parent": {
+        "group": "kustomize.toolkit.fluxcd.io",
+        "kind": "Kustomization",
+        "namespace": "flux-system",
+        "name": "apps",
+        "path": "apps"
+      },
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "namespace": "apps",
+      "name": "svc-0001",
+      "status": "changed",
+      "old": {
+        "apiVersion": "apps/v1",
+        "kind": "Deployment",
+        "metadata": {
+          "labels": {
+            "kustomize.toolkit.fluxcd.io/name": "apps",
+            "kustomize.toolkit.fluxcd.io/namespace": "flux-system"
+          },
+          "name": "svc-0001",
+          "namespace": "apps"
+        },
+        "spec": {
+          "replicas": 2,
+          "selector": {
+            "matchLabels": {
+              "app": "svc-0001"
+            }
+          },
+          "template": {
+            "metadata": {
+              "labels": {
+                "app": "svc-0001"
+              }
+            },
+            "spec": {
+              "containers": [
+                {
+                  "image": "x:1",
+                  "name": "c"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "new": {
+        "apiVersion": "apps/v1",
+        "kind": "Deployment",
+        "metadata": {
+          "labels": {
+            "kustomize.toolkit.fluxcd.io/name": "apps",
+            "kustomize.toolkit.fluxcd.io/namespace": "flux-system"
+          },
+          "name": "svc-0001",
+          "namespace": "apps"
+        },
+        "spec": {
+          "replicas": 3,
+          "selector": {
+            "matchLabels": {
+              "app": "svc-0001"
+            }
+          },
+          "template": {
+            "metadata": {
+              "labels": {
+                "app": "svc-0001"
+              }
+            },
+            "spec": {
+              "containers": [
+                {
+                  "image": "x:2",
+                  "name": "c"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "oldChart": "",
+      "newChart": ""
+    },
+    {
+      "parent": {
+        "group": "kustomize.toolkit.fluxcd.io",
+        "kind": "Kustomization",
+        "namespace": "flux-system",
+        "name": "apps",
+        "path": "apps"
+      },
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "namespace": "apps",
+      "name": "svc-0002",
+      "status": "changed",
+      "old": {
+        "apiVersion": "apps/v1",
+        "kind": "Deployment",
+        "metadata": {
+          "labels": {
+            "kustomize.toolkit.fluxcd.io/name": "apps",
+            "kustomize.toolkit.fluxcd.io/namespace": "flux-system"
+          },
+          "name": "svc-0002",
+          "namespace": "apps"
+        },
+        "spec": {
+          "replicas": 2,
+          "selector": {
+            "matchLabels": {
+              "app": "svc-0002"
+            }
+          },
+          "template": {
+            "metadata": {
+              "labels": {
+                "app": "svc-0002"
+              }
+            },
+            "spec": {
+              "containers": [
+                {
+                  "image": "x:1",
+                  "name": "c"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "new": {
+        "apiVersion": "apps/v1",
+        "kind": "Deployment",
+        "metadata": {
+          "labels": {
+            "kustomize.toolkit.fluxcd.io/name": "apps",
+            "kustomize.toolkit.fluxcd.io/namespace": "flux-system"
+          },
+          "name": "svc-0002",
+          "namespace": "apps"
+        },
+        "spec": {
+          "replicas": 3,
+          "selector": {
+            "matchLabels": {
+              "app": "svc-0002"
+            }
+          },
+          "template": {
+            "metadata": {
+              "labels": {
+                "app": "svc-0002"
+              }
+            },
+            "spec": {
+              "containers": [
+                {
+                  "image": "x:2",
+                  "name": "c"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "oldChart": "",
+      "newChart": ""
+    }
+  ],
+  "suppressed": []
+}

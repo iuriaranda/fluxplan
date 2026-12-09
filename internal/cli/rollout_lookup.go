@@ -33,16 +33,20 @@ type rolloutIndex map[rolloutKey]rolloutResource
 func checkRollout(binary, path string, restrictEgress bool, env, supply []string, r *report) {
 	var index rolloutIndex
 	lookupFailed := false
-	if slices.ContainsFunc(r.Changes, func(row change) bool {
+	rolloutNeeded := slices.ContainsFunc(r.Changes, func(row change) bool {
 		return row.workload != nil && (row.Action != changed || hasRolloutTemplateChange(row))
-	}) || slices.ContainsFunc(r.rolloutOnly, hasRolloutTemplateChange) || len(drainCandidates(r)) > 0 {
+	}) || slices.ContainsFunc(r.rolloutOnly, hasRolloutTemplateChange)
+	if rolloutNeeded || len(drainCandidates(r)) > 0 {
 		var err error
 		index, err = listRolloutResources(binary, path, restrictEgress, env, supply)
 		if err != nil {
 			lookupFailed = true
-			r.RolloutWarning = "Rollout checks could not read PersistentVolumeClaims and Flux owners: " + err.Error() + "."
-			if r.Status == "ok" {
-				r.Status = "partial"
+			// A lookup that only the drain note needed does not make the rollout partial.
+			if rolloutNeeded {
+				r.RolloutWarning = "Rollout checks could not read PersistentVolumeClaims and Flux owners: " + err.Error() + "."
+				if r.Status == "ok" {
+					r.Status = "partial"
+				}
 			}
 		}
 	}
