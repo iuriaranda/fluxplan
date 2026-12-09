@@ -214,13 +214,42 @@ the head still renders is not a deletion.
 
 Only the owners that the head renders are compared, because an inventory of a
 Kustomization that is not in the render describes something the checkout does
-not. An object that the head moves to another owner is not a deletion. An
-inventory entry that cannot be parsed makes `status` `partial`. When the
-inventories cannot be read, for example because the CI identity cannot list
-Kustomizations, `status` is `partial` and the report says why. With `--base`,
-the deletions and the Secret rows then come from the offline comparison as
-before, and without it no deletions are shown. A head that renders no Flux owner
-compares nothing. Each row in `changes.json` has a `source` of `live` or `base`.
+not. There is one exception. When a compared inventory lists a Kustomization or
+a HelmRelease that the head no longer renders, Flux removes it and what it
+applied, so its own inventory is read too, down the tree, and its objects are
+deleted rows owned by the removed Kustomization or HelmRelease. With `--base`,
+the base rows for those objects are not repeated.
+
+Flux leaves some objects alone, and fluxplan does not report them as deleted. It
+lists them as "Not pruned", with the reason, in the live section and in the
+`heldBack` list of `changes.json`: an owner that is suspended, a Kustomization
+with `spec.prune: false`, an object with `kustomize.toolkit.fluxcd.io/prune:
+disabled` (a Kustomization's objects only), and an object with
+`helm.sh/resource-policy: keep` (a HelmRelease's objects only). For an owner that
+the head renders, the head's `spec.prune` and `spec.suspend` apply, because
+those are what Flux runs after the merge. For a removed owner, the cluster's
+apply. The markers are read with a GET of each deleted object, at most 200 per
+run. A Secret is never read, so its markers are not checked, and an object that
+the cluster does not return is not checked either. `optOutUnchecked` counts both,
+and the report says so. The CRDs in a HelmRelease inventory are never reported as
+deleted, because Helm applies a chart's `crds/` directory once and never prunes
+it.
+
+An owner that has no `status.inventory` says nothing about what it applied. That
+is a Kustomization that has not reconciled, and a HelmRelease that has not
+installed, upgraded or rolled back under Flux 2.8 or later. The report lists it
+in `noInventory`, sets `status` to `partial`, does not show Secrets of that
+owner as created, and, with `--base`, takes that owner's deletions from the
+offline comparison. An object that the head moves to another owner is not a
+deletion. An inventory entry that cannot be parsed makes `status` `partial`.
+When the inventories cannot be read, for example because the CI identity cannot
+list Kustomizations, `status` is `partial` and the report says why. The same
+holds when the head's Secrets and CRDs cannot be listed. With `--base`, the
+deletions and the Secret rows then come from the offline comparison as before,
+and without it no deletions are shown. A head that renders no Flux owner compares
+no inventory, and the report says so (`noFluxOwner`). With `--base` the offline
+comparison supplies the deletions. A Secret that no label ties to an owner has an
+empty owner. Each row in `changes.json` has a `source` of `live` or `base`.
 
 An object that cannot be compared, for example because the cluster refuses the
 dry run, is listed with a fixed reason and sets `status` to `partial`. The CI
@@ -344,7 +373,9 @@ That covers `{}`, `{matchLabels: {}}` and `{matchExpressions: []}`. Other
 selectors require live namespace labels and are skipped offline. The report also
 flags suspended Flux owners and reconcile-disabled workloads. A deleted
 workload under a suspended owner, or one marked reconcile-disabled, gets the same
-warning, because Flux does not prune it and it keeps running. Flux also skips
+warning, because Flux does not prune it and it keeps running. In live mode the
+inventory comparison does not list such a workload as deleted at all, and the
+"Not pruned" list takes its place. Flux also skips
 the prune in two other cases, and a deleted workload then gets a "Not pruned"
 warning that it will keep running after the change merges: the workload has the
 annotation or label `kustomize.toolkit.fluxcd.io/prune: disabled`, or the
