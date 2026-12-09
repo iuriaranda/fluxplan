@@ -27,6 +27,9 @@ registry_port=5001
 root=$(cd "$(dirname "$0")/.." && pwd)
 testdata="$root/test/live/testdata"
 work=${LIVE_WORKDIR:-${TMPDIR:-/tmp}/fluxplan-live}
+# A trailing slash makes the shell follow a symlink in a -L test, so drop it.
+# "/" becomes empty, which check_work refuses.
+work=${work%"${work##*[!/]}"}
 admin="$work/admin.kubeconfig"
 reader="$work/reader.kubeconfig"
 marker=".fluxplan-live-harness"
@@ -35,6 +38,10 @@ summary=""
 # The harness only uses a work directory it created, marked by a file, so
 # down never deletes something else, such as LIVE_WORKDIR=$HOME.
 check_work() {
+  if [ -z "$work" ]; then
+    log "refusing an empty work directory (set LIVE_WORKDIR to a new directory)"
+    return 1
+  fi
   if [ -e "$work" ] || [ -L "$work" ]; then
     if [ ! -f "$work/$marker" ] || [ -L "$work" ]; then
       log "refusing work directory $work: it exists and was not created by the harness (set LIVE_WORKDIR to a new directory)"
@@ -113,6 +120,11 @@ KUBECONFIG
 
 seed() {
   local repo="$work/fixture" sha address
+  # Only the harness's own work directory may be cleared.
+  if [ ! -f "$work/$marker" ] || [ -L "$work" ]; then
+    log "refusing to seed in $work: it was not created by the harness (run the up phase first)"
+    return 1
+  fi
   rm -rf "$repo"
   cp -R "$testdata/fixture/base" "$repo"
   git -C "$repo" init -q -b main
@@ -171,6 +183,10 @@ case "${1:-all}" in
   test) run_tests ;;
   down) down ;;
   all)
+    # Refuse before the trap exists: report runs down, which must never delete
+    # a cluster kept by an earlier LIVE_KEEP=1 run on behalf of a refused run.
+    check_tools
+    check_work
     started=$SECONDS
     trap report EXIT
     timed up up
