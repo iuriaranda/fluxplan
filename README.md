@@ -179,7 +179,7 @@ reads, lists, watches, and discovery, and allows server-side apply PATCH
 only with the exact content type `application/apply-patch+yaml` and exactly
 one `dryRun=All` query parameter. It blocks other methods and patch types,
 method-override headers, and protocol upgrades such as exec, attach, and
-port forwarding. Any request whose path names core Secrets is blocked, including a server-side dry-run apply, because its response would contain the live Secret data. fluxplan never reads core Secret contents. Callers keep
+port forwarding. The guard also refuses, without trying to interpret them, requests whose decoded path has a `.` or `..` segment (including `%2e` forms) or whose escaped path has an encoded slash (`%2F`), because the guard and the API server could read them differently. Any request whose path names core Secrets is blocked, including a server-side dry-run apply, because its response would contain the live Secret data. fluxplan never reads core Secret contents. Callers keep
 their dry-run-only admission policy and can verify its enforcement out of band.
 
 ## Secrets

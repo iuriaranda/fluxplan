@@ -113,3 +113,72 @@ func TestGuardBlocksSecretPathsWithDotSegmentsAndDoubleSlashes(t *testing.T) {
 		})
 	}
 }
+
+// The guard must not depend on how the API server reads a path. Go sends the
+// escaped path as written, and kube-apiserver splits it without cleaning it,
+// so a path with a dot segment or an encoded slash is refused outright.
+func TestGuardRefusesPathsItWouldHaveToGuessAbout(t *testing.T) {
+	for _, target := range []string{
+		"/api/v1/secrets/..",
+		"/api/v1/secrets/.",
+		"/api/v1/namespaces/x/../secrets",
+		"/api/v1/namespaces/x/./pods",
+		"/api/v1/namespaces/x/pods/..",
+		"/api/v1/namespaces/x/pods/.",
+		"/api/v1/namespaces/x/%2e%2e/secrets",
+		"/api/v1/namespaces/x/%2E%2E/secrets",
+		"/api/v1/namespaces/x/%2e./pods",
+		"/api/v1/namespaces/x/.%2e/pods",
+		"/api/v1/namespaces/x/%2e/pods",
+		"/api/v1/secrets/%2e%2e",
+		"/api/v1/namespaces/x%2Fsecrets",
+		"/api/v1/namespaces/x%2fsecrets/name",
+		"/api/v1/namespaces/x/pods%2F..%2Fsecrets",
+		"/api/v1%2Fsecrets",
+		"/api/v1/namespaces/x/pods%2fy",
+		"/api/v1/namespaces/x/pods%2Fy",
+		"/prefix/%2F/api/v1/pods",
+		"/api/v1/secrets/..?dryRun=All",
+	} {
+		for _, method := range []string{"GET", "PATCH"} {
+			t.Run(method+" "+target, func(t *testing.T) {
+				req := httptest.NewRequest(method, "http://127.0.0.1"+target, nil)
+				if method == "PATCH" {
+					req.Header.Set("Content-Type", "application/apply-patch+yaml")
+					req.URL.RawQuery = "dryRun=All"
+				}
+				inner := &countingTransport{}
+				_, err := cluster.Guard(inner).RoundTrip(req)
+				require.ErrorIs(t, err, cluster.ErrBlocked)
+				require.Zero(t, inner.calls)
+			})
+		}
+	}
+}
+
+func TestGuardKeepsOrdinaryRequests(t *testing.T) {
+	for _, target := range []string{
+		"/version",
+		"/api",
+		"/apis",
+		"/api/v1/namespaces?limit=1",
+		"/api/v1/namespaces/x/pods",
+		"/api/v1/namespaces/x/pods/my-pod",
+		"/api/v1/namespaces/a.b/pods/my..pod",
+		"/api/v1/namespaces/x/pods/.hidden",
+		"/api/v1/namespaces/x/pods/name.",
+		"/api/v1/namespaces/x/pods/a%2eb",
+		"/apis/apps/v1/namespaces/x/deployments/api",
+		"/prefix/api/v1/namespaces",
+		"/api/v1/namespaces/x/pods/a%20b",
+		"/api/v1/namespaces/x/pods/a%3Fb",
+	} {
+		t.Run(target, func(t *testing.T) {
+			req := httptest.NewRequest("GET", "http://127.0.0.1"+target, nil)
+			inner := &countingTransport{}
+			_, err := cluster.Guard(inner).RoundTrip(req)
+			require.NoError(t, err)
+			require.Equal(t, 1, inner.calls)
+		})
+	}
+}

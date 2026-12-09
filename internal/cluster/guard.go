@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"strings"
 )
 
@@ -18,7 +19,7 @@ func Guard(rt http.RoundTripper) http.RoundTripper { return guarded{rt} }
 type guarded struct{ inner http.RoundTripper }
 
 func (g guarded) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.URL == nil || req.URL.Opaque != "" || hasUnsafeHeaders(req.Header) || readsSecret(req.URL.Path) {
+	if req.URL == nil || req.URL.Opaque != "" || hasUnsafeHeaders(req.Header) || ambiguousPath(req.URL) || readsSecret(req.URL.Path) {
 		return reject(req)
 	}
 	switch req.Method {
@@ -71,6 +72,18 @@ func isApply(headers http.Header) bool {
 		}
 	}
 	return count == 1
+}
+
+// ambiguousPath reports a path that the guard and the API server could read
+// differently. Go sends the escaped path as written, and kube-apiserver splits
+// it as received without cleaning it. A decoded "." or ".." segment, which
+// includes %2e forms, or an encoded slash would make the guard guess, so the
+// request is refused.
+func ambiguousPath(u *url.URL) bool {
+	if slices.ContainsFunc(strings.Split(u.Path, "/"), func(segment string) bool { return segment == "." || segment == ".." }) {
+		return true
+	}
+	return strings.Contains(strings.ToUpper(u.EscapedPath()), "%2F")
 }
 
 func readsSecret(requestPath string) bool {
