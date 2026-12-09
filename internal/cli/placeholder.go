@@ -73,9 +73,10 @@ func lookupPlaceholderInputs(path string, refs []inputRef) []placeholderInput {
 		}
 		for _, input := range readPlaceholderFile(file, refs) {
 			ref := input.Metadata
-			// Defensive copy. No test covers it: each document match has its own
-			// map, and a fallback document that matches several references gets
-			// the same merges for each, so sharing the map cannot be observed.
+			// A document that matches several references shares one map across
+			// them; copy it so each reference owns its keys. Not observable
+			// today, so no test: merges into a shared fallback map are the same
+			// for each reference, and an exact match replaces it.
 			input.Keys = maps.Clone(input.Keys)
 			index := slices.IndexFunc(matches[ref], func(existing placeholderInput) bool { return existing.Kind == input.Kind })
 			switch {
