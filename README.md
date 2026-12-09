@@ -63,7 +63,10 @@ notices.
 
 Markdown reports strip ANSI escapes and invisible control and format
 characters (bidi, zero-width, soft hyphen, tag characters, line and paragraph
-separators) from pull-request text. Text that could become Markdown, a link,
+separators) and Unicode `Default_Ignorable_Code_Point` characters (variation
+selectors, the combining grapheme joiner, Hangul fillers, unassigned tag code
+points) from pull-request text. A changed value that contained any of them is
+shown with each one written as `\uXXXX`. Text that could become Markdown, a link,
 or a mention is shown as inline code. Collapsible headings use escaped HTML
 text. YAML and renderer logs use fences longer than any backtick run in their
 content.

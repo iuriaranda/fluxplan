@@ -139,9 +139,7 @@ func sanitize(text string, multiline bool) string {
 			}
 			return -1
 		}
-		// Cf covers bidi, zero-width, soft hyphen, invisible operators and tag
-		// characters. Zl and Zp are the Unicode line and paragraph separators.
-		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
+		if invisible(r) {
 			return -1
 		}
 		return r

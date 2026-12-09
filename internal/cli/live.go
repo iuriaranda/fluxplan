@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/iuriaranda/fluxplan/internal/cluster"
 )
@@ -80,7 +79,7 @@ func liveProbeReport(result cluster.ProbeResult, host, hint string) liveCheck {
 func singleLine(text string) string {
 	text = ansiEscape.ReplaceAllString(text, "")
 	return strings.TrimSpace(strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
+		if invisible(r) {
 			return ' '
 		}
 		return r
