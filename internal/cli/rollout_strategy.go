@@ -17,12 +17,20 @@ func (w *rolloutWorkload) warn(code, message string) {
 }
 
 func integer(value any) *int {
-	number, ok := value.(json.Number)
-	if !ok {
+	var n int64
+	switch number := value.(type) {
+	case json.Number:
+		var err error
+		n, err = number.Int64()
+		if err != nil {
+			return nil
+		}
+	case int64: // Kubernetes unstructured objects use int64 for integers.
+		n = number
+	default:
 		return nil
 	}
-	n, err := number.Int64()
-	if err != nil || n < 0 || n > 1<<31-1 {
+	if n < 0 || n > 1<<31-1 {
 		return nil
 	}
 	count := int(n)
