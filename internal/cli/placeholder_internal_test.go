@@ -39,7 +39,7 @@ func TestPlaceholderSupplyKeepsAMergeLookingKeyAsAString(t *testing.T) {
 	require.Contains(t, string(raw), "\"<<\": placeholder")
 
 	var doc struct{ StringData map[string]string }
-	require.NoError(t, sigsyaml.Unmarshal(raw, &doc), "a yaml v3 reader treated the key as a merge")
+	require.NoError(t, sigsyaml.Unmarshal(raw, &doc), "sigs.k8s.io/yaml (YAML v2) treated the key as a merge")
 	require.Equal(t, map[string]string{"<<": "placeholder"}, doc.StringData)
 
 	var node yaml.Node
