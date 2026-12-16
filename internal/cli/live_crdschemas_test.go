@@ -14,7 +14,7 @@ import (
 
 	"github.com/iuriaranda/fluxplan/internal/cli"
 	"github.com/stretchr/testify/require"
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
 const crdListRequest = "/apis/apiextensions.k8s.io/v1/customresourcedefinitions?limit=100"

@@ -9,7 +9,7 @@ import (
 
 	"github.com/iuriaranda/fluxplan/internal/cluster"
 	"github.com/stretchr/testify/require"
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
 func convertJSON(t *testing.T, schema string) (string, error) {

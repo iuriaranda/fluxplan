@@ -16,7 +16,7 @@ import (
 
 	"github.com/iuriaranda/fluxplan/internal/cluster"
 	"github.com/santhosh-tekuri/jsonschema/v6"
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
 // A CustomResourceDefinition carries an OpenAPI v3 schema. kubeconform wants a
