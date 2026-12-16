@@ -1,0 +1,21 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: fixture
+spec:
+  # Zero replicas keep the Kustomization ready without pulling an image. The
+  # harness scales it up as a HorizontalPodAutoscaler would, so another field
+  # manager owns spec.replicas.
+  replicas: 0
+  selector:
+    matchLabels:
+      app: web
+  template:
+    metadata:
+      labels:
+        app: web
+    spec:
+      containers:
+        - name: web
+          image: registry.k8s.io/pause:3.10

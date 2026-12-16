@@ -124,8 +124,8 @@ func TestOfflineDiffCreatedAndDeleted(t *testing.T) {
 	require.Contains(t, comment, "<summary>🔴 deleted ConfigMap apps/gone</summary>\n\n```yaml\ndata:\n  value: before\n```\n\n</details>")
 	require.Less(t, strings.Index(comment, "#### Kustomization"), strings.Index(comment, "#### HelmRelease"))
 	require.JSONEq(t, `{"status":"ok","live":{"status":"offline","reason":"no kubeconfig configured"},"base":"main","changes":[
-  {"action":"created","apiVersion":"v1","kind":"Namespace","namespace":"","name":"apps","owner":{"kind":"Kustomization","namespace":"flux-system","name":"apps","path":""},"whatChanged":"added","edits":[]},
-  {"action":"deleted","apiVersion":"v1","kind":"ConfigMap","namespace":"apps","name":"gone","owner":{"kind":"HelmRelease","namespace":"apps","name":"release","path":"apps/release.yaml"},"whatChanged":"removed","edits":[]}
+  {"action":"created","apiVersion":"v1","kind":"Namespace","namespace":"","name":"apps","owner":{"kind":"Kustomization","namespace":"flux-system","name":"apps","path":""},"source":"base","whatChanged":"added","edits":[]},
+  {"action":"deleted","apiVersion":"v1","kind":"ConfigMap","namespace":"apps","name":"gone","owner":{"kind":"HelmRelease","namespace":"apps","name":"release","path":"apps/release.yaml"},"source":"base","whatChanged":"removed","edits":[]}
  ],"suppressed":[],"validation":{"checked":0,"skipped":0,"invalid":0}}`, readFile(t, filepath.Join(dir, "changes.json")))
 }
 
@@ -250,7 +250,7 @@ func TestOfflineReportStdout(t *testing.T) {
 			require.Zero(t, code, stderr)
 			require.Equal(t, readFile(t, filepath.Join(dir, test.file)), stdout)
 			if test.file == "changes.json" {
-				require.JSONEq(t, `{"status":"ok","live":{"status":"offline","reason":"no kubeconfig configured"},"base":"main","changes":[{"action":"changed","apiVersion":"v1","kind":"ConfigMap","namespace":"apps","name":"example","owner":{"kind":"Kustomization","namespace":"","name":"","path":""},"whatChanged":"data.value","edits":[{"path":"data.value","change":"changed","old":"before","new":"after"}]}],"suppressed":[],"validation":{"checked":0,"skipped":0,"invalid":0}}`, stdout)
+				require.JSONEq(t, `{"status":"ok","live":{"status":"offline","reason":"no kubeconfig configured"},"base":"main","changes":[{"action":"changed","apiVersion":"v1","kind":"ConfigMap","namespace":"apps","name":"example","owner":{"kind":"Kustomization","namespace":"","name":"","path":""},"source":"base","whatChanged":"data.value","edits":[{"path":"data.value","change":"changed","old":"before","new":"after"}]}],"suppressed":[],"validation":{"checked":0,"skipped":0,"invalid":0}}`, stdout)
 			}
 		})
 	}

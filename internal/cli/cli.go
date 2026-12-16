@@ -217,6 +217,7 @@ func checkRender(binary, path string, restrictEgress bool, env []string, stderr 
 	if checked.Invalid > 0 || checked.Reason != "" {
 		result.Status = "failed"
 	}
+	api := result.Live.client
 	if result.Base != "" {
 		raw, diagnostics, err := runDiff(binary, path, result.Base, restrictEgress, env, supply.files)
 		if errors.As(err, &exitErr) {
@@ -240,6 +241,9 @@ func checkRender(binary, path string, restrictEgress bool, env []string, stderr 
 			failure := fmt.Sprintf("## ❌ Render check failed\n\nThe diff output could not be read: %s.\n", diffReadReason(err))
 			return failure, failure, nil
 		}
+		if api != nil {
+			applyLiveDiff(api, binary, path, restrictEgress, env, supply.files, result, true)
+		}
 		checkRollout(binary, path, restrictEgress, env, supply.files, result)
 		rows, err := renderSecretChanges(binary, path, basePath, baseErr, restrictEgress, env, supply.files)
 		if err != nil {
@@ -251,6 +255,10 @@ func checkRender(binary, path string, restrictEgress bool, env []string, stderr 
 			result.Changes = append(result.Changes, rows...)
 			sortChanges(result)
 		}
+	}
+	if result.Base == "" && api != nil {
+		applyLiveDiff(api, binary, path, restrictEgress, env, supply.files, result, false)
+		checkRollout(binary, path, restrictEgress, env, supply.files, result)
 	}
 	posted, full := renderReport(*result, limits)
 	result.liveSectionWritten = true

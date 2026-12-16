@@ -1,0 +1,558 @@
+package cli_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/iuriaranda/fluxplan/internal/cli"
+	"github.com/stretchr/testify/require"
+	"sigs.k8s.io/yaml"
+)
+
+type object = map[string]any
+
+func owned(owner, obj object) object {
+	meta := obj["metadata"].(object)
+	meta["labels"] = object{
+		"kustomize.toolkit.fluxcd.io/name":      owner["name"],
+		"kustomize.toolkit.fluxcd.io/namespace": owner["namespace"],
+	}
+	return obj
+}
+
+func helmOwned(obj object) object {
+	obj["metadata"].(object)["labels"] = object{
+		"helm.toolkit.fluxcd.io/name":      "chart",
+		"helm.toolkit.fluxcd.io/namespace": "flux-system",
+	}
+	return obj
+}
+
+var apps = object{"name": "apps", "namespace": "flux-system"}
+
+func ldConfigMap(namespace, name, mode string) object {
+	return object{"apiVersion": "v1", "kind": "ConfigMap",
+		"metadata": object{"name": name, "namespace": namespace}, "data": object{"mode": mode}}
+}
+
+func deployment(replicas int) object {
+	return object{"apiVersion": "apps/v1", "kind": "Deployment",
+		"metadata": object{"name": "web", "namespace": "fixture"},
+		"spec": object{"replicas": replicas, "selector": object{"matchLabels": object{"app": "web"}},
+			"template": object{"metadata": object{"labels": object{"app": "web"}},
+				"spec": object{"containers": []any{object{"name": "web", "image": "registry.example/web:1"}}}}}}
+}
+
+// liveFlate is a flate stand-in that renders the given objects: as JSON for
+// `build -o json`, as YAML for the plain validation build, and as an empty list
+// for the Secret and rollout lookups.
+func liveFlate(t *testing.T, objects ...object) string {
+	t.Helper()
+	return liveFlateWith(t, liveOptions{rendered: objects})
+}
+
+// liveOptions is what the fake flate prints. The head and base Secret lists
+// are told apart by the path flate is asked to build.
+type liveOptions struct {
+	rendered    []object
+	base        string // the --base revision, empty for none
+	diff        string // the output of flate diff
+	headSecrets []object
+	baseSecrets []object
+	headPath    string
+}
+
+func liveFlateWith(t *testing.T, opts liveOptions) string {
+	t.Helper()
+	dir := t.TempDir()
+	write := func(name string, value any) string {
+		data, err := json.Marshal(value)
+		require.NoError(t, err)
+		file := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(file, data, 0o600))
+		return file
+	}
+	nonNil := func(objects []object) []object {
+		if objects == nil {
+			return []object{}
+		}
+		return objects
+	}
+	list := write("list.json", opts.rendered)
+	headSecrets := write("head-secrets.json", nonNil(opts.headSecrets))
+	baseSecrets := write("base-secrets.json", nonNil(opts.baseSecrets))
+	var docs bytes.Buffer
+	for _, obj := range opts.rendered {
+		data, err := yaml.Marshal(obj)
+		require.NoError(t, err)
+		docs.WriteString("---\n")
+		docs.Write(data)
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "docs.yaml"), docs.Bytes(), 0o600))
+	diff := opts.diff
+	if diff == "" {
+		diff = "[]"
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "diff.json"), []byte(diff), 0o600))
+	script := filepath.Join(dir, "flate")
+	body := fmt.Sprintf(`#!/bin/sh
+path=
+previous=
+only=0
+json=0
+for arg in "$@"; do
+  [ "$previous" = -p ] && path=$arg
+  previous=$arg
+  case "$arg" in
+    --only-kinds=*) only=1 ;;
+    json) json=1 ;;
+  esac
+done
+case "$1" in
+  diff) cat %[3]s; exit 0 ;;
+  build) ;;
+  *) exit 0 ;;
+esac
+if [ "$only" = 1 ]; then
+  if [ "$path" = %[6]s ]; then cat %[4]s; else cat %[5]s; fi
+  exit 0
+fi
+if [ "$json" = 1 ]; then cat %[1]s; else cat %[2]s; fi
+`, shellQuote(list), shellQuote(filepath.Join(dir, "docs.yaml")), shellQuote(filepath.Join(dir, "diff.json")),
+		shellQuote(headSecrets), shellQuote(baseSecrets), shellQuote(opts.headPath))
+	require.NoError(t, os.WriteFile(script, []byte(body), 0o755))
+	return script
+}
+
+type apiRequest struct{ method, path, query, contentType, body string }
+
+type fakeAPI struct {
+	mu       sync.Mutex
+	requests []apiRequest
+	live     map[string]object
+	forbid   map[string]bool
+	server   *httptest.Server
+}
+
+var objectRoute = regexp.MustCompile(`^/(?:api/v1|apis/apps/v1)/(?:namespaces/([^/]+)/)?(configmaps|services|deployments|namespaces)/([^/]+)$`)
+
+func routeKey(path string) string {
+	match := objectRoute.FindStringSubmatch(path)
+	if match == nil {
+		return ""
+	}
+	return match[2] + "/" + match[1] + "/" + match[3]
+}
+
+func status(w http.ResponseWriter, code int, reason, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(object{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": reason, "code": code, "message": message})
+}
+
+// newFakeAPI serves discovery, GET and dry-run PATCH for a few kinds. A PATCH
+// answers with the applied object plus the noise a real server adds, and
+// refuses an apply that is not forced, as a field owned by another manager would.
+func newFakeAPI(t *testing.T, live map[string]object) *fakeAPI {
+	t.Helper()
+	api := &fakeAPI{live: live, forbid: map[string]bool{}}
+	api.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		api.mu.Lock()
+		api.requests = append(api.requests, apiRequest{r.Method, r.URL.Path, r.URL.RawQuery, r.Header.Get("Content-Type"), string(body)})
+		api.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/version":
+			_, _ = io.WriteString(w, `{"gitVersion":"v1.34.1"}`)
+			return
+		case "/api/v1/namespaces":
+			_, _ = io.WriteString(w, `{}`)
+			return
+		case "/api/v1":
+			_, _ = io.WriteString(w, `{"kind":"APIResourceList","groupVersion":"v1","resources":[{"name":"namespaces","kind":"Namespace","namespaced":false},{"name":"configmaps","kind":"ConfigMap","namespaced":true},{"name":"services","kind":"Service","namespaced":true}]}`)
+			return
+		case "/apis/apps/v1":
+			_, _ = io.WriteString(w, `{"kind":"APIResourceList","groupVersion":"apps/v1","resources":[{"name":"deployments","kind":"Deployment","namespaced":true}]}`)
+			return
+		}
+		key := routeKey(r.URL.Path)
+		if key == "" {
+			status(w, http.StatusNotFound, "NotFound", "no route")
+			return
+		}
+		switch r.Method {
+		case http.MethodGet:
+			current, ok := api.live[key]
+			if !ok {
+				status(w, http.StatusNotFound, "NotFound", "not found")
+				return
+			}
+			_ = json.NewEncoder(w).Encode(current)
+		case http.MethodPatch:
+			if api.forbid[key] {
+				status(w, http.StatusForbidden, "Forbidden", "forbidden: password=canary-password")
+				return
+			}
+			if r.URL.Query().Get("force") != "true" {
+				status(w, http.StatusConflict, "Conflict", "conflict with another manager")
+				return
+			}
+			var applied object
+			_ = json.Unmarshal(body, &applied)
+			meta := applied["metadata"].(object)
+			meta["uid"], meta["resourceVersion"], meta["creationTimestamp"] = "new-uid", "9", "2026-01-02T00:00:00Z"
+			meta["managedFields"] = []any{object{"manager": r.URL.Query().Get("fieldManager")}}
+			// The result keeps the live status, as a real dry run does.
+			if current, ok := api.live[key]; ok {
+				applied["status"] = current["status"]
+			}
+			if applied["kind"] == "Deployment" {
+				applied["spec"].(object)["revisionHistoryLimit"] = 10
+			}
+			_ = json.NewEncoder(w).Encode(applied)
+		default:
+			status(w, http.StatusMethodNotAllowed, "MethodNotAllowed", "no")
+		}
+	}))
+	t.Cleanup(api.server.Close)
+	return api
+}
+
+// stored returns an object as the server holds it, with Flux's labels and its own noise.
+func stored(obj object, resourceVersion string) object {
+	meta := obj["metadata"].(object)
+	if obj["kind"] != "Service" {
+		// Flux labelled what it applied.
+		obj = owned(apps, obj)
+		meta = obj["metadata"].(object)
+	}
+	meta["uid"], meta["resourceVersion"], meta["creationTimestamp"] = "old-uid", resourceVersion, "2026-01-01T00:00:00Z"
+	meta["managedFields"] = []any{object{"manager": "kustomize-controller"}}
+	obj["status"] = object{"observedGeneration": 4}
+	return obj
+}
+
+func (a *fakeAPI) seen() []apiRequest {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]apiRequest(nil), a.requests...)
+}
+
+type liveRun struct {
+	api            *fakeAPI
+	code           int
+	stdout, stderr string
+	dir            string
+	changes        struct {
+		Status  string `json:"status"`
+		Changes []struct {
+			Action      string `json:"action"`
+			Kind        string `json:"kind"`
+			Namespace   string `json:"namespace"`
+			Name        string `json:"name"`
+			WhatChanged string `json:"whatChanged"`
+			Source      string `json:"source"`
+			Owner       struct{ Kind, Namespace, Name string }
+		} `json:"changes"`
+		LiveDiff *struct {
+			Compared      int `json:"compared"`
+			Unchanged     int `json:"unchanged"`
+			OmittedRBAC   int `json:"omittedRbac"`
+			OmittedPolicy int `json:"omittedPolicy"`
+			HelmRelease   int `json:"helmRelease"`
+			NotApplied    int `json:"notApplied"`
+			Failed        []struct{ Kind, Namespace, Name, Reason string }
+		} `json:"liveDiff"`
+	}
+}
+
+func runLive(t *testing.T, api *fakeAPI, rendered ...object) liveRun {
+	t.Helper()
+	return runLiveWith(t, api, liveOptions{rendered: rendered})
+}
+
+// runLiveWith runs live mode. With a base it builds in a git repository, as
+// the Secret comparison needs one.
+func runLiveWith(t *testing.T, api *fakeAPI, opts liveOptions) liveRun {
+	t.Helper()
+	run := liveRun{api: api, dir: t.TempDir()}
+	config := liveConfig(t, api.server.URL, "")
+	path := t.TempDir()
+	if opts.base != "" {
+		path = fixtureRepo(t)
+	}
+	opts.headPath = path
+	var stdout, stderr bytes.Buffer
+	args := []string{"--mode", "live", "--path", path, "--flate", liveFlateWith(t, opts), "--output-dir", run.dir, "--kubeconfig", config, "--schema-location", schemaMirror}
+	if opts.base != "" {
+		args = append(args, "--base", opts.base)
+	}
+	run.code = cli.Run(args, nil, &stdout, &stderr)
+	run.stdout, run.stderr = stdout.String(), stderr.String()
+	require.NoError(t, json.Unmarshal([]byte(readFile(t, filepath.Join(run.dir, "changes.json"))), &run.changes))
+	return run
+}
+
+func TestLiveDiffShowsCreatedAndChangedKustomizationObjects(t *testing.T) {
+	api := newFakeAPI(t, map[string]object{
+		"namespaces//fixture":         stored(object{"apiVersion": "v1", "kind": "Namespace", "metadata": object{"name": "fixture"}}, "3"),
+		"configmaps/fixture/settings": stored(ldConfigMap("fixture", "settings", "base"), "4"),
+		"deployments/fixture/web":     stored(withDefaults(deployment(3)), "5"),
+	})
+	run := runLive(t, api,
+		owned(apps, object{"apiVersion": "v1", "kind": "Namespace", "metadata": object{"name": "fixture"}}),
+		owned(apps, ldConfigMap("fixture", "settings", "head")),
+		owned(apps, ldConfigMap("fixture", "added", "head")),
+		owned(apps, deployment(1)),
+	)
+
+	require.Zero(t, run.code, run.stderr)
+	require.Equal(t, "ok", run.changes.Status)
+	type row struct{ action, kind, name, what string }
+	var rows []row
+	for _, c := range run.changes.Changes {
+		require.Equal(t, "Kustomization", c.Owner.Kind)
+		require.Equal(t, "flux-system", c.Owner.Namespace)
+		require.Equal(t, "apps", c.Owner.Name)
+		rows = append(rows, row{c.Action, c.Kind, c.Namespace + "/" + c.Name, c.WhatChanged})
+	}
+	require.ElementsMatch(t, []row{
+		{"changed", "ConfigMap", "fixture/settings", "data.mode"},
+		{"changed", "Deployment", "fixture/web", "spec.replicas"},
+		{"created", "ConfigMap", "fixture/added", "added"},
+	}, rows, "the server's uid, resourceVersion, managedFields and status must not show as changes")
+	require.Equal(t, 4, run.changes.LiveDiff.Compared)
+	require.Equal(t, 1, run.changes.LiveDiff.Unchanged)
+
+	for _, want := range []string{
+		"Live diff against the cluster at `" + api.server.URL + "`",
+		"**1 created / 2 changed / deletions not shown**",
+		"| 🟡 changed | Deployment | `fixture/web` | Kustomization flux-system/apps | spec.replicas |",
+		"| 🟢 created | ConfigMap | `fixture/added` | Kustomization flux-system/apps | added |",
+		"spec.replicas:\n- 3\n+ 1",
+	} {
+		require.Contains(t, run.stdout, want)
+	}
+	require.NotContains(t, run.stdout, "· offline")
+	require.Contains(t, run.stdout, "The live diff is part of this report.")
+	require.NotContains(t, run.stdout, "The live diff, capacity and live rollout facts are not part of this release yet.")
+}
+
+func withDefaults(obj object) object {
+	obj["spec"].(object)["revisionHistoryLimit"] = 10
+	return obj
+}
+
+func TestLiveDiffSendsForcedDryRunAppliesAsKustomizeController(t *testing.T) {
+	api := newFakeAPI(t, map[string]object{"configmaps/fixture/settings": stored(ldConfigMap("fixture", "settings", "base"), "4")})
+	run := runLive(t, api, owned(apps, ldConfigMap("fixture", "settings", "head")))
+	require.Zero(t, run.code, run.stderr)
+
+	patches := 0
+	for _, request := range api.seen() {
+		require.Contains(t, []string{http.MethodGet, http.MethodPatch}, request.method)
+		if request.method != http.MethodPatch {
+			continue
+		}
+		patches++
+		query := request.query
+		for _, option := range []string{"dryRun=All", "force=true", "fieldManager=kustomize-controller"} {
+			require.Contains(t, strings.Split(query, "&"), option)
+		}
+		require.Equal(t, "application/apply-patch+yaml", request.contentType)
+	}
+	require.Equal(t, 1, patches)
+}
+
+func TestLiveDiffDropsSecretsRBACAndAdmissionPoliciesBeforeAnyClusterCall(t *testing.T) {
+	api := newFakeAPI(t, nil)
+	rendered := []object{
+		owned(apps, object{"apiVersion": "v1", "kind": "Secret", "metadata": object{"name": "token", "namespace": "fixture"}, "stringData": object{"password": "canary-password"}}),
+		owned(apps, object{"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "Role", "metadata": object{"name": "r", "namespace": "fixture"}}),
+		owned(apps, object{"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "RoleBinding", "metadata": object{"name": "rb", "namespace": "fixture"}}),
+		owned(apps, object{"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRole", "metadata": object{"name": "c"}}),
+		owned(apps, object{"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRoleBinding", "metadata": object{"name": "cb"}}),
+		owned(apps, object{"apiVersion": "admissionregistration.k8s.io/v1", "kind": "ValidatingAdmissionPolicy", "metadata": object{"name": "p"}}),
+		owned(apps, object{"apiVersion": "admissionregistration.k8s.io/v1", "kind": "ValidatingAdmissionPolicyBinding", "metadata": object{"name": "pb"}}),
+		owned(apps, object{"apiVersion": "admissionregistration.k8s.io/v1beta1", "kind": "MutatingAdmissionPolicy", "metadata": object{"name": "m"}}),
+		owned(apps, ldConfigMap("fixture", "settings", "head")),
+	}
+	run := runLive(t, api, rendered...)
+	require.Zero(t, run.code, run.stderr)
+
+	for _, request := range api.seen() {
+		for _, word := range []string{"secrets", "roles", "rolebindings", "clusterroles", "clusterrolebindings", "admissionregistration", "rbac.authorization", "policies", "policybindings"} {
+			require.NotContains(t, request.path, word, "%s %s", request.method, request.path)
+		}
+		require.NotContains(t, request.body, "canary-password")
+	}
+	require.Equal(t, 4, run.changes.LiveDiff.OmittedRBAC)
+	require.Equal(t, 3, run.changes.LiveDiff.OmittedPolicy)
+	require.Equal(t, 1, run.changes.LiveDiff.Compared)
+	require.Contains(t, run.stdout, "RBAC objects omitted: 4 (a server-side dry run of those kinds needs escalate and bind). Admission policy objects omitted: 3.")
+	require.NotContains(t, run.stdout, "canary-password")
+}
+
+func TestLiveDiffLeavesHelmReleaseObjectsAlone(t *testing.T) {
+	api := newFakeAPI(t, map[string]object{"configmaps/fixture/chart": stored(ldConfigMap("fixture", "chart", "old"), "4")})
+	run := runLive(t, api, helmOwned(ldConfigMap("fixture", "chart", "new")))
+	require.Zero(t, run.code, run.stderr)
+	for _, request := range api.seen() {
+		require.NotContains(t, request.path, "configmaps", "a HelmRelease-owned object is compared by its own slice, not as a Kustomization object")
+	}
+	require.Equal(t, 1, run.changes.LiveDiff.HelmRelease)
+	require.Empty(t, run.changes.Changes)
+	require.Contains(t, run.stdout, "HelmRelease-owned objects not compared live yet: 1.")
+}
+
+func TestLiveDiffReportsAnObjectItCannotCompareWithoutTheServerMessage(t *testing.T) {
+	api := newFakeAPI(t, map[string]object{
+		"services/fixture/api":        stored(object{"apiVersion": "v1", "kind": "Service", "metadata": object{"name": "api", "namespace": "fixture"}}, "2"),
+		"configmaps/fixture/settings": stored(ldConfigMap("fixture", "settings", "base"), "4"),
+	})
+	api.forbid["services/fixture/api"] = true
+	run := runLive(t, api,
+		owned(apps, object{"apiVersion": "v1", "kind": "Service", "metadata": object{"name": "api", "namespace": "fixture"}}),
+		owned(apps, ldConfigMap("fixture", "settings", "head")),
+		owned(apps, object{"apiVersion": "example.test/v1", "kind": "Widget", "metadata": object{"name": "w", "namespace": "fixture"}}),
+	)
+	require.Zero(t, run.code, "a partial live diff is not a failed run: %s", run.stderr)
+	require.Equal(t, "partial", run.changes.Status)
+	require.Len(t, run.changes.LiveDiff.Failed, 2)
+	require.Len(t, run.changes.Changes, 1, "the other objects are still compared")
+	require.Contains(t, run.stdout, "⚠️ 2 objects could not be compared live:")
+	require.Contains(t, run.stdout, "Service `fixture/api` (forbidden)")
+	require.Contains(t, run.stdout, "Widget `fixture/w` (the cluster does not serve this kind)")
+	require.NotContains(t, run.stdout, "canary-password")
+}
+
+func TestLiveDiffReportsAMatchingClusterAsNoChanges(t *testing.T) {
+	api := newFakeAPI(t, map[string]object{"configmaps/fixture/settings": stored(ldConfigMap("fixture", "settings", "head"), "4")})
+	run := runLive(t, api, owned(apps, ldConfigMap("fixture", "settings", "head")))
+	require.Zero(t, run.code, run.stderr)
+	require.Contains(t, run.stdout, "No created or changed objects. Deletions are not shown")
+	require.Equal(t, "ok", run.changes.Status)
+}
+
+func TestLiveDiffIsSkippedInOfflineMode(t *testing.T) {
+	api := newFakeAPI(t, nil)
+	dir := t.TempDir()
+	var stdout, stderr bytes.Buffer
+	args := []string{"--mode", "offline", "--path", t.TempDir(), "--flate", liveFlate(t, owned(apps, ldConfigMap("fixture", "settings", "head"))), "--output-dir", dir, "--kubeconfig", liveConfig(t, api.server.URL, ""), "--schema-location", schemaMirror}
+	require.Zero(t, cli.Run(args, nil, &stdout, &stderr), stdout.String()+stderr.String())
+	require.Empty(t, api.seen())
+	require.NotContains(t, readFile(t, filepath.Join(dir, "changes.json")), "liveDiff")
+}
+
+func TestLiveDiffWithoutABaseSaysDeletionsAreNotShown(t *testing.T) {
+	api := newFakeAPI(t, map[string]object{
+		"configmaps/fixture/settings": stored(ldConfigMap("fixture", "settings", "head"), "4"),
+		"configmaps/fixture/gone":     stored(ldConfigMap("fixture", "gone", "head"), "5"),
+	})
+	run := runLive(t, api, owned(apps, ldConfigMap("fixture", "settings", "head")))
+
+	require.Zero(t, run.code, run.stderr)
+	require.Contains(t, run.stdout, "Deletions are not shown until live deletions land: pass `--base` (or FLUXPLAN_BASE) to list them from the base comparison.")
+	require.NotContains(t, run.stdout, "0 deleted", "a count of zero deletions would claim that nothing is deleted")
+	require.NotContains(t, run.stdout, "No changes. The cluster already matches the rendered objects.")
+	require.Contains(t, run.stdout, "No created or changed objects. Deletions are not shown, so this is not a statement that nothing will be pruned.")
+}
+
+func TestLiveDiffWithABaseListsDeletionsAndSecretRowsFromTheBase(t *testing.T) {
+	api := newFakeAPI(t, map[string]object{
+		"configmaps/fixture/settings": stored(ldConfigMap("fixture", "settings", "base"), "4"),
+		"configmaps/fixture/moved":    stored(ldConfigMap("fixture", "moved", "base"), "5"),
+	})
+	secret := func(name string) object {
+		return object{"apiVersion": "v1", "kind": "Secret", "metadata": object{"name": name, "namespace": "fixture"}}
+	}
+	other := object{"name": "legacy", "namespace": "flux-system"}
+	removed := func(name string, parent object) string {
+		return fmt.Sprintf(`{"status":"removed","apiVersion":"v1","kind":"ConfigMap","namespace":"fixture","name":%q,`+
+			`"parent":{"kind":"Kustomization","namespace":%q,"name":%q},"old":{"data":{"mode":"base"}}}`,
+			name, parent["namespace"], parent["name"])
+	}
+	diff := `[{"changes":[` + removed("gone", other) + `,` + removed("moved", other) + `]}]`
+	run := runLiveWith(t, api, liveOptions{
+		base:        "main",
+		diff:        diff,
+		rendered:    []object{owned(apps, ldConfigMap("fixture", "settings", "head")), owned(apps, ldConfigMap("fixture", "moved", "head"))},
+		headSecrets: []object{secret("new-secret")},
+		baseSecrets: []object{secret("old-secret")},
+	})
+
+	require.Zero(t, run.code, run.stderr)
+	type row struct{ action, kind, name, source, owner string }
+	var rows []row
+	for _, c := range run.changes.Changes {
+		rows = append(rows, row{c.Action, c.Kind, c.Name, c.Source, c.Owner.Name})
+	}
+	require.ElementsMatch(t, []row{
+		{"changed", "ConfigMap", "settings", "live", "apps"},
+		{"changed", "ConfigMap", "moved", "live", "apps"},
+		{"deleted", "ConfigMap", "gone", "base", "legacy"},
+		{"created", "Secret", "new-secret", "base", ""},
+		{"deleted", "Secret", "old-secret", "base", ""},
+	}, rows, "an object that moved to another Kustomization is not deleted")
+	require.Contains(t, run.stdout, "Deletions, Secret rows and HelmRelease-owned objects come from the offline comparison with base `main`.")
+	require.NotContains(t, run.stdout, "Deletions are not shown")
+	require.Contains(t, run.stdout, "| 🔴 deleted | ConfigMap | `fixture/gone` | Kustomization flux-system/legacy | removed |")
+	require.NotContains(t, run.stdout, "deleted | ConfigMap | `fixture/moved`")
+}
+
+func TestLiveDiffKeepsTheNoteAboutOmittedChecksumsAndChartMetadata(t *testing.T) {
+	api := newFakeAPI(t, map[string]object{"configmaps/fixture/settings": stored(ldConfigMap("fixture", "settings", "head"), "4")})
+	run := runLive(t, api, owned(apps, ldConfigMap("fixture", "settings", "head")))
+	require.Contains(t, run.stdout, "Checksum annotations and Helm chart metadata are omitted.")
+}
+
+func TestLiveDiffSkipsWhatFluxDoesNotApply(t *testing.T) {
+	annotated := func(obj object, annotations object) object {
+		obj["metadata"].(object)["annotations"] = annotations
+		return obj
+	}
+	api := newFakeAPI(t, map[string]object{
+		"configmaps/fixture/present":  stored(ldConfigMap("fixture", "present", "base"), "4"),
+		"configmaps/fixture/kept":     stored(ldConfigMap("fixture", "kept", "base"), "5"),
+		"configmaps/fixture/disabled": stored(ldConfigMap("fixture", "disabled", "base"), "6"),
+	})
+	labelled := owned(apps, ldConfigMap("fixture", "labelled", "head"))
+	labelled["metadata"].(object)["labels"].(object)["kustomize.toolkit.fluxcd.io/reconcile"] = "disabled"
+	run := runLive(t, api,
+		owned(apps, annotated(ldConfigMap("fixture", "ignored", "head"), object{"kustomize.toolkit.fluxcd.io/ssa": "Ignore"})),
+		owned(apps, annotated(ldConfigMap("fixture", "present", "head"), object{"kustomize.toolkit.fluxcd.io/ssa": "IfNotPresent"})),
+		owned(apps, annotated(ldConfigMap("fixture", "absent", "head"), object{"kustomize.toolkit.fluxcd.io/ssa": "IfNotPresent"})),
+		owned(apps, annotated(ldConfigMap("fixture", "disabled", "head"), object{"kustomize.toolkit.fluxcd.io/reconcile": "disabled"})),
+		labelled,
+		owned(apps, annotated(ldConfigMap("fixture", "kept", "head"), object{"kustomize.toolkit.fluxcd.io/ssa": "Merge"})),
+	)
+
+	require.Zero(t, run.code, run.stderr)
+	var rows []string
+	for _, c := range run.changes.Changes {
+		rows = append(rows, c.Action+" "+c.Name)
+	}
+	require.ElementsMatch(t, []string{"created absent", "changed kept"}, rows,
+		"IfNotPresent still creates a missing object, and any other value applies as usual")
+	require.Equal(t, 4, run.changes.LiveDiff.NotApplied)
+	require.Equal(t, 2, run.changes.LiveDiff.Compared)
+	for _, request := range run.api.seen() {
+		for _, name := range []string{"ignored", "present", "disabled", "labelled"} {
+			if request.method == "PATCH" {
+				require.NotContains(t, request.path, "/"+name, "an object Flux does not apply must not be dry-run applied")
+			}
+		}
+	}
+	require.Contains(t, run.stdout, "Objects that Flux does not apply, so they are not compared: 4")
+}

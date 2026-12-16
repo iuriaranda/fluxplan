@@ -140,7 +140,7 @@ func secretRows(side, other []secretIdentity, action action, hint string) []chan
 			item.Owner.Kind = "Kustomization"
 		}
 		rows = append(rows, change{
-			Action: action, APIVersion: "v1", Kind: "Secret", Namespace: item.Namespace, Name: item.Name,
+			Source: sourceBase, Action: action, APIVersion: "v1", Kind: "Secret", Namespace: item.Namespace, Name: item.Name,
 			Owner: item.Owner, WhatChanged: hint, Edits: []edit{},
 		})
 	}
