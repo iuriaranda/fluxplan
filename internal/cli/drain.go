@@ -18,9 +18,20 @@ type drainReport struct {
 	// Unavailable is set when the lookup that lists PodDisruptionBudgets failed.
 	Unavailable bool            `json:"unavailable,omitempty"`
 	MissingPDB  []drainWorkload `json:"missingPodDisruptionBudget"`
+	// Omitted counts the entries past the full-report limit.
+	Omitted int `json:"omittedMissingPodDisruptionBudget,omitempty"`
+
+	// live is set when the live check connected to the cluster.
+	live bool
 }
 
-const drainSkippedCheck = "The check for a PodDisruptionBudget that allows no disruptions (disruptionsAllowed: 0) needs live status and is skipped in offline mode."
+const (
+	drainCommentLimit = 20
+	drainFullLimit    = 200
+)
+
+const drainSkippedOffline = "The check for a PodDisruptionBudget that allows no disruptions (disruptionsAllowed: 0) needs live status and is skipped in offline mode."
+const drainSkippedLive = "The check for a PodDisruptionBudget that allows no disruptions (disruptionsAllowed: 0) is not checked yet."
 
 // labelSelector is the part of a PodDisruptionBudget selector that fluxplan reads.
 type labelSelector struct {
@@ -65,7 +76,7 @@ func (selector *labelSelector) matches(labels map[string]string) bool {
 		return false
 	}
 	for key, value := range selector.MatchLabels {
-		if labels[key] != value {
+		if got, present := labels[key]; !present || got != value {
 			return false
 		}
 	}
@@ -77,6 +88,7 @@ func (selector *labelSelector) matches(labels map[string]string) bool {
 				return false
 			}
 		case "NotIn":
+			// As in Kubernetes, NotIn also matches a pod that has no such label.
 			if present && slices.Contains(expression.Values, value) {
 				return false
 			}
@@ -98,11 +110,12 @@ func (r *report) analyzeDrain(index rolloutIndex, lookupFailed bool) {
 	if len(candidates) == 0 {
 		return
 	}
+	live := r.Live.Status == liveOK
 	if lookupFailed {
-		r.Drain = &drainReport{Unavailable: true, MissingPDB: []drainWorkload{}}
+		r.Drain = &drainReport{Unavailable: true, MissingPDB: []drainWorkload{}, live: live}
 		return
 	}
-	drain := &drainReport{MissingPDB: []drainWorkload{}}
+	drain := &drainReport{MissingPDB: []drainWorkload{}, live: live}
 	for _, row := range candidates {
 		replicas := integer(field(row.workload.new, "spec", "replicas"))
 		labels := podLabels(row.workload.new)
@@ -120,29 +133,70 @@ func (r *report) analyzeDrain(index rolloutIndex, lookupFailed bool) {
 	slices.SortFunc(drain.MissingPDB, func(a, b drainWorkload) int {
 		return strings.Compare(a.Kind+"/"+a.Namespace+"/"+a.Name, b.Kind+"/"+b.Namespace+"/"+b.Name)
 	})
+	if extra := len(drain.MissingPDB) - drainFullLimit; extra > 0 {
+		drain.Omitted = extra
+		drain.MissingPDB = drain.MissingPDB[:drainFullLimit]
+	}
 	r.Drain = drain
 }
 
-func renderDrain(r report) string {
+func renderDrain(r report, limit int) string {
 	if r.Drain == nil {
 		return ""
 	}
 	var out strings.Builder
 	out.WriteString("\n### Drain safety\n\n")
-	if r.Drain.Unavailable {
-		out.WriteString("⚠️ PodDisruptionBudgets could not be read, so missing PodDisruptionBudgets are not listed.\n")
-		return out.String()
-	}
-	for _, w := range r.Drain.MissingPDB {
-		noun := "replicas"
-		if w.Replicas == 1 {
-			noun = "replica"
+	drain := r.Drain
+	if drain.Unavailable {
+		out.WriteString("⚠️ PodDisruptionBudgets could not be read, so missing PodDisruptionBudgets are not listed.\n\n")
+	} else {
+		shown := drain.MissingPDB[:min(limit, len(drain.MissingPDB))]
+		for _, w := range shown {
+			fmt.Fprintf(&out, "- ⚠️ %s %s has %d replicas and no PodDisruptionBudget\n", plain(w.Kind), inlineCode(resourceName(w.Namespace, w.Name)), w.Replicas)
 		}
-		fmt.Fprintf(&out, "- ⚠️ %s %s has %d %s and no PodDisruptionBudget\n", plain(w.Kind), inlineCode(resourceName(w.Namespace, w.Name)), w.Replicas, noun)
+		if len(drain.MissingPDB) == 0 {
+			out.WriteString("Every changed or new workload with more than one replica has a PodDisruptionBudget.\n")
+		}
+		total := len(drain.MissingPDB) + drain.Omitted
+		switch remaining := total - len(shown); {
+		case remaining == 0:
+		case len(shown) == 0:
+			// No entry fits. Say how many workloads are missing a
+			// PodDisruptionBudget and how many the full report lists.
+			noun, verb := "workloads", "have"
+			if total == 1 {
+				noun, verb = "workload", "has"
+			}
+			fmt.Fprintf(&out, "%d %s %s no PodDisruptionBudget.", total, noun, verb)
+			if len(drain.MissingPDB) < total {
+				fmt.Fprintf(&out, " The full report lists %d.", len(drain.MissingPDB))
+			}
+			out.WriteByte('\n')
+		case len(shown) < len(drain.MissingPDB):
+			fmt.Fprintf(&out, "\nand %d more in the full report\n", remaining)
+		default:
+			fmt.Fprintf(&out, "\nand %d more\n", remaining)
+		}
+		out.WriteByte('\n')
 	}
-	if len(r.Drain.MissingPDB) == 0 {
-		out.WriteString("Every changed or new workload with more than one replica has a PodDisruptionBudget.\n")
+	skipped := drainSkippedOffline
+	if drain.live {
+		skipped = drainSkippedLive
 	}
-	out.WriteString("\n" + drainSkippedCheck + " Drain safety warnings do not fail the run.\n")
+	out.WriteString(skipped + " Drain safety warnings do not fail the run.\n")
 	return out.String()
+}
+
+// fitDrain shrinks the comment's drain list until the section fits in room.
+func fitDrain(r report, room int) string {
+	section := renderDrain(r, drainCommentLimit)
+	if len(section) <= room || r.Drain == nil {
+		return section
+	}
+	for limit := min(drainCommentLimit, len(r.Drain.MissingPDB)) - 1; limit >= 0; limit-- {
+		if candidate := renderDrain(r, limit); len(candidate) <= room {
+			return candidate
+		}
+	}
+	return renderDrain(r, 0)
 }
