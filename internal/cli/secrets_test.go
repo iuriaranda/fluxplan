@@ -40,8 +40,8 @@ func TestOfflineListsSecretIdentities(t *testing.T) {
 	require.NotContains(t, comment, "<details>")
 	require.NotContains(t, comment, "#### ")
 	require.JSONEq(t, `{"status":"ok","live":{"status":"offline","reason":"no kubeconfig configured"},"base":"main","suppressed":[],"changes":[
-		{"action":"created","apiVersion":"v1","kind":"Secret","namespace":"apps","name":"new","owner":{"kind":"Kustomization","namespace":"flux-system","name":"app","path":""},"whatChanged":"added","edits":[]},
-		{"action":"deleted","apiVersion":"v1","kind":"Secret","namespace":"apps","name":"old","owner":{"kind":"HelmRelease","namespace":"charts","name":"release","path":""},"whatChanged":"removed","edits":[]}
+		{"action":"created","apiVersion":"v1","kind":"Secret","namespace":"apps","name":"new","owner":{"kind":"Kustomization","namespace":"flux-system","name":"app","path":""},"source":"base","whatChanged":"added","edits":[]},
+		{"action":"deleted","apiVersion":"v1","kind":"Secret","namespace":"apps","name":"old","owner":{"kind":"HelmRelease","namespace":"charts","name":"release","path":""},"source":"base","whatChanged":"removed","edits":[]}
 	],"validation":{"checked":0,"skipped":0,"invalid":0}}`, readFile(t, filepath.Join(dir, "changes.json")))
 }
 

@@ -15,10 +15,14 @@
 # Requires docker, git, go, kubectl, and kind and flux at the pinned versions.
 set -euo pipefail
 
+# renovate: datasource=github-releases depName=kubernetes-sigs/kind
 KIND_VERSION=v0.33.0
+# renovate: datasource=github-releases depName=fluxcd/flux2
 FLUX_VERSION=2.10.1
-# Pre-built for kind v0.33.0. Kubernetes 1.34 matches the homelab cluster.
+# Check the pre-built node images in the kind release notes when upgrading kind.
+# renovate: datasource=docker
 KIND_NODE_IMAGE=kindest/node:v1.34.11@sha256:44e222ee2132dab25ff87301682f89eb82c7880ea3a1bf543bfe9708fd08d67d
+# renovate: datasource=docker
 REGISTRY_IMAGE=registry:3.1.3@sha256:29172d09b5bc18e830ee72cb587f969766f6305b479daacab52575e1bbc27469
 
 cluster=fluxplan-live
@@ -139,6 +143,9 @@ seed() {
   address=$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}}' "$registry")
   sed "s|REGISTRY|$address:5000|" "$testdata/sync.yaml" | kubectl --kubeconfig "$admin" apply -f -
   kubectl --kubeconfig "$admin" -n flux-system wait kustomization/apps --for=condition=Ready --timeout=180s
+  # Scale the Deployment as a HorizontalPodAutoscaler would, so that a field
+  # manager other than kustomize-controller owns spec.replicas.
+  kubectl --kubeconfig "$admin" -n fixture scale deployment/web --replicas=2
   echo "main@sha1:$sha" > "$work/base-revision"
 }
 

@@ -142,10 +142,11 @@ func (limits commentLimits) fitFailure(header, output string) (posted, full stri
 		return full, full
 	}
 
-	for _, note := range []string{
+	notes := []string{
 		"\n_Log truncated. The full output is in the full report._ See " + limits.reportLink() + ".\n",
 		"\n_Log truncated._\n",
-	} {
+	}
+	for _, note := range notes {
 		if len(header)+len(note) > limits.bytes {
 			continue
 		}
@@ -158,7 +159,11 @@ func (limits commentLimits) fitFailure(header, output string) (posted, full stri
 		if body, ok := lastBytes(output, room); ok {
 			return header + body + note, full
 		}
-		return header + note, full
+	}
+	for _, note := range notes {
+		if len(header)+len(note) <= limits.bytes {
+			return header + note, full
+		}
 	}
 	if len(header) <= limits.bytes {
 		return header, full
