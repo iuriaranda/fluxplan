@@ -42,10 +42,20 @@ type owner struct {
 	Namespace string `json:"namespace"`
 	Name      string `json:"name"`
 	Path      string `json:"path"`
+	// Approximate marks a HelmRelease whose live diff cannot be exact.
+	Approximate bool `json:"approximate,omitempty"`
 }
 
 func (o owner) label() string {
 	return strings.TrimSpace(o.Kind + " " + resourceName(o.Namespace, o.Name))
+}
+
+// heading is the owner as the summary and the drill-down show it.
+func (o owner) heading() string {
+	if o.Approximate {
+		return o.label() + " (approximate)"
+	}
+	return o.label()
 }
 
 type withheld struct {

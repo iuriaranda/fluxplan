@@ -30,11 +30,28 @@ func owned(owner, obj object) object {
 	return obj
 }
 
-func helmOwned(obj object) object {
+func helmOwned(release string, obj object) object {
 	obj["metadata"].(object)["labels"] = object{
-		"helm.toolkit.fluxcd.io/name":      "chart",
-		"helm.toolkit.fluxcd.io/namespace": "flux-system",
+		"helm.toolkit.fluxcd.io/name":      release,
+		"helm.toolkit.fluxcd.io/namespace": "fixture",
 	}
+	return obj
+}
+
+// helmStored is an object a HelmRelease applied, with the managed fields entries
+// that helm-controller leaves: operations are "Apply" or "Update".
+func helmStored(release string, obj object, resourceVersion string, operations ...string) object {
+	obj = helmOwned(release, obj)
+	meta := obj["metadata"].(object)
+	meta["uid"], meta["resourceVersion"], meta["creationTimestamp"] = "old-uid", resourceVersion, "2026-01-01T00:00:00Z"
+	// Helm tracks what it applies with these, and flate's render has neither.
+	meta["annotations"] = object{"meta.helm.sh/release-name": release, "meta.helm.sh/release-namespace": "fixture"}
+	meta["labels"].(object)["app.kubernetes.io/managed-by"] = "Helm"
+	var fields []any
+	for _, operation := range operations {
+		fields = append(fields, object{"manager": "helm-controller", "operation": operation, "apiVersion": "v1"})
+	}
+	meta["managedFields"] = fields
 	return obj
 }
 
@@ -141,7 +158,9 @@ type fakeAPI struct {
 	requests []apiRequest
 	live     map[string]object
 	forbid   map[string]bool
-	server   *httptest.Server
+	// forbidGet makes the GET of an object answer Forbidden.
+	forbidGet map[string]bool
+	server    *httptest.Server
 }
 
 var objectRoute = regexp.MustCompile(`^/(?:api/v1|apis/apps/v1)/(?:namespaces/([^/]+)/)?(configmaps|services|deployments|namespaces)/([^/]+)$`)
@@ -165,7 +184,7 @@ func status(w http.ResponseWriter, code int, reason, message string) {
 // refuses an apply that is not forced, as a field owned by another manager would.
 func newFakeAPI(t *testing.T, live map[string]object) *fakeAPI {
 	t.Helper()
-	api := &fakeAPI{live: live, forbid: map[string]bool{}}
+	api := &fakeAPI{live: live, forbid: map[string]bool{}, forbidGet: map[string]bool{}}
 	api.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		api.mu.Lock()
@@ -193,6 +212,10 @@ func newFakeAPI(t *testing.T, live map[string]object) *fakeAPI {
 		}
 		switch r.Method {
 		case http.MethodGet:
+			if api.forbidGet[key] {
+				status(w, http.StatusForbidden, "Forbidden", "forbidden: password=canary-password")
+				return
+			}
 			current, ok := api.live[key]
 			if !ok {
 				status(w, http.StatusNotFound, "NotFound", "not found")
@@ -263,16 +286,23 @@ type liveRun struct {
 			Name        string `json:"name"`
 			WhatChanged string `json:"whatChanged"`
 			Source      string `json:"source"`
-			Owner       struct{ Kind, Namespace, Name string }
+			Owner       struct {
+				Kind, Namespace, Name string
+				Approximate           bool
+			}
 		} `json:"changes"`
 		LiveDiff *struct {
 			Compared      int `json:"compared"`
 			Unchanged     int `json:"unchanged"`
 			OmittedRBAC   int `json:"omittedRbac"`
 			OmittedPolicy int `json:"omittedPolicy"`
-			HelmRelease   int `json:"helmRelease"`
 			NotApplied    int `json:"notApplied"`
-			Failed        []struct{ Kind, Namespace, Name, Reason string }
+			HelmHooks     int `json:"helmHooks"`
+			Releases      []struct {
+				Namespace, Name, Method string
+				Approximate             bool
+			} `json:"releases"`
+			Failed []struct{ Kind, Namespace, Name, Reason string }
 		} `json:"liveDiff"`
 	}
 }
@@ -404,16 +434,84 @@ func TestLiveDiffDropsSecretsRBACAndAdmissionPoliciesBeforeAnyClusterCall(t *tes
 	require.NotContains(t, run.stdout, "canary-password")
 }
 
-func TestLiveDiffLeavesHelmReleaseObjectsAlone(t *testing.T) {
-	api := newFakeAPI(t, map[string]object{"configmaps/fixture/chart": stored(ldConfigMap("fixture", "chart", "old"), "4")})
-	run := runLive(t, api, helmOwned(ldConfigMap("fixture", "chart", "new")))
-	require.Zero(t, run.code, run.stderr)
+func patchesFor(api *fakeAPI, manager string) int {
+	count := 0
 	for _, request := range api.seen() {
-		require.NotContains(t, request.path, "configmaps", "a HelmRelease-owned object is compared by its own slice, not as a Kustomization object")
+		if request.method == http.MethodPatch && strings.Contains(request.query, "fieldManager="+manager) && strings.Contains(request.query, "force=true") {
+			count++
+		}
 	}
-	require.Equal(t, 1, run.changes.LiveDiff.HelmRelease)
-	require.Empty(t, run.changes.Changes)
-	require.Contains(t, run.stdout, "HelmRelease-owned objects not compared live yet: 1.")
+	return count
+}
+
+func TestLiveDiffAppliesHelmReleaseObjectsAsHelmController(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		operations  []string
+		method      string
+		approximate bool
+	}{
+		{"server-side apply is exact", []string{"Apply"}, "server-side", false},
+		{"a leftover Update entry next to an Apply entry is still server-side", []string{"Update", "Apply"}, "server-side", false},
+		{"client-side apply is approximate", []string{"Update"}, "client-side", true},
+		{"no helm-controller entry is approximate", nil, "unknown", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			api := newFakeAPI(t, map[string]object{
+				"configmaps/fixture/chart-cm": helmStored("chart", ldConfigMap("fixture", "chart-cm", "base"), "4", tt.operations...),
+			})
+			run := runLive(t, api, helmOwned("chart", ldConfigMap("fixture", "chart-cm", "head")))
+			require.Zero(t, run.code, run.stderr)
+
+			require.Equal(t, 1, patchesFor(api, "helm-controller"), "a HelmRelease-owned object is applied as helm-controller with force")
+			require.Zero(t, patchesFor(api, "kustomize-controller"))
+			require.Len(t, run.changes.Changes, 1)
+			row := run.changes.Changes[0]
+			require.Equal(t, "data.mode", row.WhatChanged)
+			require.Equal(t, "HelmRelease", row.Owner.Kind)
+			require.Equal(t, "chart", row.Owner.Name)
+			require.Equal(t, tt.approximate, row.Owner.Approximate)
+			require.Len(t, run.changes.LiveDiff.Releases, 1)
+			release := run.changes.LiveDiff.Releases[0]
+			require.Equal(t, "chart", release.Name)
+			require.Equal(t, tt.method, release.Method)
+			require.Equal(t, tt.approximate, release.Approximate)
+
+			mark := "HelmRelease fixture/chart (approximate)"
+			if tt.approximate {
+				// The mark is next to the HelmRelease in the summary row and in the drill-down heading.
+				require.Contains(t, run.stdout, "| `"+mark+"` | data.mode |")
+				require.Contains(t, run.stdout, "#### `"+mark+"`\n")
+				require.Contains(t, run.stdout, "HelmRelease `fixture/chart` cannot be compared exactly")
+			} else {
+				require.NotContains(t, run.stdout, "(approximate)")
+				require.NotContains(t, run.stdout, "cannot be compared exactly")
+			}
+		})
+	}
+}
+
+func TestLiveDiffTreatsAReleaseWithoutLiveObjectsAsExact(t *testing.T) {
+	api := newFakeAPI(t, nil)
+	run := runLive(t, api, helmOwned("chart", ldConfigMap("fixture", "chart-cm", "head")))
+	require.Zero(t, run.code, run.stderr)
+	require.Len(t, run.changes.Changes, 1)
+	require.Equal(t, "created", run.changes.Changes[0].Action)
+	require.False(t, run.changes.Changes[0].Owner.Approximate, "nothing is live, so nothing is approximated")
+	require.Equal(t, "new", run.changes.LiveDiff.Releases[0].Method)
+	require.NotContains(t, run.stdout, "(approximate)")
+}
+
+func TestLiveDiffMarksOnlyTheApproximateRelease(t *testing.T) {
+	api := newFakeAPI(t, map[string]object{
+		"configmaps/fixture/a-cm": helmStored("a", ldConfigMap("fixture", "a-cm", "base"), "4", "Apply"),
+		"configmaps/fixture/b-cm": helmStored("b", ldConfigMap("fixture", "b-cm", "base"), "5", "Update"),
+	})
+	run := runLive(t, api, helmOwned("a", ldConfigMap("fixture", "a-cm", "head")), helmOwned("b", ldConfigMap("fixture", "b-cm", "head")))
+	require.Zero(t, run.code, run.stderr)
+	require.Contains(t, run.stdout, "HelmRelease fixture/b (approximate)")
+	require.NotContains(t, run.stdout, "HelmRelease fixture/a (approximate)")
+	require.Contains(t, run.stdout, "| HelmRelease fixture/a |")
 }
 
 func TestLiveDiffReportsAnObjectItCannotCompareWithoutTheServerMessage(t *testing.T) {
@@ -505,7 +603,7 @@ func TestLiveDiffWithABaseListsDeletionsAndSecretRowsFromTheBase(t *testing.T) {
 		{"created", "Secret", "new-secret", "base", ""},
 		{"deleted", "Secret", "old-secret", "base", ""},
 	}, rows, "an object that moved to another Kustomization is not deleted")
-	require.Contains(t, run.stdout, "Deletions, Secret rows and HelmRelease-owned objects come from the offline comparison with base `main`.")
+	require.Contains(t, run.stdout, "Deletions and Secret rows come from the offline comparison with base `main`.")
 	require.NotContains(t, run.stdout, "Deletions are not shown")
 	require.Contains(t, run.stdout, "| 🔴 deleted | ConfigMap | `fixture/gone` | Kustomization flux-system/legacy | removed |")
 	require.NotContains(t, run.stdout, "deleted | ConfigMap | `fixture/moved`")
@@ -555,4 +653,150 @@ func TestLiveDiffSkipsWhatFluxDoesNotApply(t *testing.T) {
 		}
 	}
 	require.Contains(t, run.stdout, "Objects that Flux does not apply, so they are not compared: 4")
+}
+
+func TestLiveDiffIgnoresKustomizeMarkersOnHelmReleaseObjects(t *testing.T) {
+	api := newFakeAPI(t, nil)
+	obj := helmOwned("chart", ldConfigMap("fixture", "chart-cm", "head"))
+	obj["metadata"].(object)["annotations"] = object{
+		"kustomize.toolkit.fluxcd.io/ssa":       "Ignore",
+		"kustomize.toolkit.fluxcd.io/reconcile": "disabled",
+	}
+	run := runLive(t, api, obj)
+	require.Zero(t, run.code, run.stderr)
+	require.Len(t, run.changes.Changes, 1, "helm-controller does not read kustomize-controller's markers")
+	require.Zero(t, run.changes.LiveDiff.NotApplied)
+	require.Equal(t, 1, run.changes.LiveDiff.Compared)
+}
+
+func helmRelease(name, serverSideApply string) object {
+	spec := object{}
+	if serverSideApply != "" {
+		spec["upgrade"] = object{"serverSideApply": serverSideApply}
+	}
+	return object{"apiVersion": "helm.toolkit.fluxcd.io/v2", "kind": "HelmRelease",
+		"metadata": object{"name": name, "namespace": "fixture"}, "spec": spec}
+}
+
+func releaseMethods(run liveRun) map[string]string {
+	methods := map[string]string{}
+	for _, release := range run.changes.LiveDiff.Releases {
+		methods[release.Name] = release.Method
+	}
+	return methods
+}
+
+func TestLiveDiffLeavesHelmHooksOutBeforeAnyClusterCall(t *testing.T) {
+	api := newFakeAPI(t, nil)
+	hook := ldConfigMap("fixture", "chart-hook", "head")
+	// flate stamps no owner labels on a hook, so it looks like an unlabelled object.
+	hook["metadata"].(object)["annotations"] = object{"helm.sh/hook": "pre-upgrade", "helm.sh/hook-delete-policy": "hook-succeeded"}
+	run := runLive(t, api, hook, helmOwned("chart", ldConfigMap("fixture", "chart-cm", "head")))
+	require.Zero(t, run.code, run.stderr)
+	require.Len(t, run.changes.Changes, 1)
+	require.Equal(t, "chart-cm", run.changes.Changes[0].Name)
+	require.Equal(t, 1, run.changes.LiveDiff.HelmHooks)
+	require.Equal(t, 1, run.changes.LiveDiff.Compared)
+	require.Contains(t, run.stdout, "Helm hooks not compared: 1")
+	for _, request := range api.seen() {
+		require.NotContains(t, request.path, "chart-hook", "a hook must not reach the cluster")
+	}
+}
+
+func TestLiveDiffTreatsUpgradeServerSideApplyDisabledAsClientSide(t *testing.T) {
+	for _, tt := range []struct {
+		setting, method string
+		approximate     bool
+	}{{"disabled", "client-side", true}, {"enabled", "server-side", false}, {"", "server-side", false}} {
+		t.Run(tt.setting, func(t *testing.T) {
+			api := newFakeAPI(t, map[string]object{
+				"configmaps/fixture/chart-cm": helmStored("chart", ldConfigMap("fixture", "chart-cm", "base"), "4", "Apply"),
+			})
+			run := runLive(t, api, helmRelease("chart", tt.setting), helmOwned("chart", ldConfigMap("fixture", "chart-cm", "head")))
+			require.Zero(t, run.code, run.stderr)
+			require.Equal(t, tt.method, releaseMethods(run)["chart"])
+			require.Equal(t, tt.approximate, run.changes.LiveDiff.Releases[0].Approximate)
+		})
+	}
+}
+
+func TestLiveDiffCallsAReleaseUnknownWhenItsObjectsCannotBeRead(t *testing.T) {
+	api := newFakeAPI(t, nil)
+	api.forbidGet["configmaps/fixture/chart-cm"] = true
+	run := runLive(t, api, helmOwned("chart", ldConfigMap("fixture", "chart-cm", "head")), helmOwned("chart", ldConfigMap("fixture", "chart-new", "head")))
+	require.Equal(t, "unknown", releaseMethods(run)["chart"], "a failed read says nothing about the release, so it is not new")
+	require.True(t, run.changes.LiveDiff.Releases[0].Approximate)
+	require.Len(t, run.changes.LiveDiff.Failed, 1)
+}
+
+func TestLiveDiffCarriesHelmsTrackingMetadataIntoTheDryRun(t *testing.T) {
+	api := newFakeAPI(t, map[string]object{
+		"configmaps/fixture/chart-cm": helmStored("chart", ldConfigMap("fixture", "chart-cm", "base"), "4", "Apply"),
+	})
+	run := runLive(t, api, helmOwned("chart", ldConfigMap("fixture", "chart-cm", "base")))
+	require.Zero(t, run.code, run.stderr)
+	require.Empty(t, run.changes.Changes, "an unchanged server-side object must not show Helm's own metadata as removed")
+	require.Equal(t, 1, run.changes.LiveDiff.Unchanged)
+	var sent string
+	for _, request := range api.seen() {
+		if request.method == "PATCH" {
+			sent = request.body
+		}
+	}
+	require.Contains(t, sent, `"meta.helm.sh/release-name":"chart"`)
+	require.Contains(t, sent, `"meta.helm.sh/release-namespace":"fixture"`)
+	require.Contains(t, sent, `"app.kubernetes.io/managed-by":"Helm"`)
+}
+
+func TestLiveDiffDoesNotCopyHelmMetadataOntoKustomizationObjectsOrNewObjects(t *testing.T) {
+	live := helmStored("chart", ldConfigMap("fixture", "kust-cm", "base"), "4", "Apply")
+	api := newFakeAPI(t, map[string]object{"configmaps/fixture/kust-cm": live})
+	run := runLive(t, api, ldConfigMap("fixture", "kust-cm", "base"), helmOwned("chart", ldConfigMap("fixture", "chart-new", "head")))
+	require.Zero(t, run.code, run.stderr)
+	for _, request := range api.seen() {
+		if request.method == "PATCH" {
+			require.NotContains(t, request.body, "meta.helm.sh", "only a HelmRelease's objects carry Helm's metadata, and only when they are live")
+		}
+	}
+}
+
+func TestLiveDiffComparesAnIfNotPresentObjectOfAHelmRelease(t *testing.T) {
+	api := newFakeAPI(t, map[string]object{
+		"configmaps/fixture/chart-cm": helmStored("chart", ldConfigMap("fixture", "chart-cm", "base"), "4", "Apply"),
+	})
+	obj := helmOwned("chart", ldConfigMap("fixture", "chart-cm", "head"))
+	obj["metadata"].(object)["annotations"] = object{"kustomize.toolkit.fluxcd.io/ssa": "IfNotPresent"}
+	run := runLive(t, api, obj)
+	require.Zero(t, run.code, run.stderr)
+	require.Zero(t, run.changes.LiveDiff.NotApplied, "helm-controller does not read kustomize-controller's markers")
+	require.Len(t, run.changes.Changes, 1)
+	require.Contains(t, run.changes.Changes[0].WhatChanged, "data.mode")
+}
+
+func TestLiveDiffSortsTheReleases(t *testing.T) {
+	api := newFakeAPI(t, nil)
+	run := runLive(t, api,
+		helmOwned("b", ldConfigMap("fixture", "b-cm", "head")), helmOwned("c", ldConfigMap("fixture", "c-cm", "head")), helmOwned("a", ldConfigMap("fixture", "a-cm", "head")))
+	var names []string
+	for _, release := range run.changes.LiveDiff.Releases {
+		names = append(names, release.Name)
+	}
+	require.Equal(t, []string{"a", "b", "c"}, names)
+}
+
+func TestLiveDiffWarnsOnceAboutApproximateReleasesThatHaveRows(t *testing.T) {
+	live := map[string]object{}
+	var rendered []object
+	for _, name := range []string{"a", "b", "c", "d", "e", "f", "g", "h"} {
+		live["configmaps/fixture/"+name+"-cm"] = helmStored(name, ldConfigMap("fixture", name+"-cm", "base"), "4", "Update")
+		rendered = append(rendered, helmOwned(name, ldConfigMap("fixture", name+"-cm", "head")))
+	}
+	// A client-side release with no change has no row, so it needs no warning.
+	live["configmaps/fixture/quiet-cm"] = helmStored("quiet", ldConfigMap("fixture", "quiet-cm", "base"), "4", "Update")
+	rendered = append(rendered, helmOwned("quiet", ldConfigMap("fixture", "quiet-cm", "base")))
+	run := runLive(t, newFakeAPI(t, live), rendered...)
+	require.Zero(t, run.code, run.stderr)
+	require.Equal(t, 1, strings.Count(run.stdout, "cannot be compared exactly"), "one line, not one per release")
+	require.Contains(t, run.stdout, "HelmReleases `fixture/a`, `fixture/b`, `fixture/c`, `fixture/d`, `fixture/e` and 3 more cannot be compared exactly")
+	require.NotContains(t, run.stdout, "fixture/quiet`")
 }
