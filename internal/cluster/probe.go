@@ -12,10 +12,13 @@ import (
 	"regexp"
 	"syscall"
 
-	"k8s.io/client-go/rest"
 	"net/http"
 	"net/url"
+	"sync"
 	"time"
+
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/rest"
 )
 
 // ProbeKind describes the result of attempting the live read.
@@ -40,6 +43,11 @@ type ProbeResult struct {
 type Client struct {
 	http   *http.Client
 	server *url.URL
+	config *rest.Config
+
+	mu       sync.Mutex
+	dynamic  dynamic.Interface
+	versions map[string]*versionResources
 }
 
 // NewClient loads the kubeconfig and builds a client for live reads.
@@ -59,7 +67,8 @@ func NewClient(kubeconfigPath string, timeout time.Duration) (*Client, string, e
 	if err != nil {
 		return nil, host, ErrKubeconfig
 	}
-	return &Client{http: transport, server: server}, host, nil
+	config.QPS, config.Burst = readQPS, readBurst
+	return &Client{http: transport, server: server, config: config, versions: map[string]*versionResources{}}, host, nil
 }
 
 // namespaceReadPath is the live read permission check (list namespaces).

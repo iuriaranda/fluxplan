@@ -13,37 +13,45 @@ func renderReport(r report, limits commentLimits) (posted, full string) {
 	var details []resourceDetail
 	var out strings.Builder
 	out.WriteString("## fluxplan report\n\nRender check: passed\n\n")
+	var tableAt, tableEnd int
 	writePlaceholderReport(&out, r.Placeholders)
 	validationAt := out.Len()
 	out.WriteString("### Rendered diff\n\n")
-	if r.Base == "" {
+	if r.LiveDiffWarning != "" {
+		fmt.Fprintf(&out, "⚠️ %s\n\n", r.LiveDiffWarning)
+	}
+	switch {
+	case r.Base == "" && r.LiveDiff == nil:
 		out.WriteString("Skipped: no base revision was given (`--base` or FLUXPLAN_BASE).\n")
-	} else {
-		fmt.Fprintf(&out, "Base %s · offline\n\n", inlineCode(r.Base))
-		if slices.ContainsFunc(r.Changes, isSecretRow) {
-			out.WriteString("CustomResourceDefinitions are not in this diff. Secrets are listed by name only, and Secret value changes are never shown. ")
-		} else {
-			out.WriteString("Secrets and CustomResourceDefinitions are not in this diff. ")
-		}
-		out.WriteString("Checksum annotations and Helm chart metadata are omitted.\n\n")
+	default:
+		writeDiffHeader(&out, r)
 		counts := make(map[action]int)
 		for _, row := range r.Changes {
 			counts[row.Action]++
 		}
-		fmt.Fprintf(&out, "**%d created / %d changed / %d deleted**\n\n", counts[created], counts[changed], counts[deleted])
+		if liveWithoutBase(r) {
+			// A count of zero would claim that nothing is deleted.
+			fmt.Fprintf(&out, "**%d created / %d changed / deletions not shown**\n\n", counts[created], counts[changed])
+		} else {
+			fmt.Fprintf(&out, "**%d created / %d changed / %d deleted**\n\n", counts[created], counts[changed], counts[deleted])
+		}
+		if r.LiveDiff != nil {
+			out.WriteString(r.LiveDiff.markdown())
+		}
 		if r.SecretWarning != "" {
 			fmt.Fprintf(&out, "⚠️ %s\n\n", r.SecretWarning)
 		}
-		if len(r.Changes) > 0 {
-			out.WriteString("| | Kind | Namespace/Name | Owner | What changed |\n| --- | --- | --- | --- | --- |\n")
-			for _, row := range r.Changes {
-				name := inlineCode(resourceName(row.Namespace, row.Name))
-				fmt.Fprintf(&out, "| %s | %s | %s | %s | %s |\n",
-					actionLabel(row.Action), cell(plain(row.Kind)), cell(name), cell(plain(row.Owner.label())), cell(plain(row.WhatChanged)))
-			}
-		}
+		tableAt = out.Len()
+		out.WriteString(renderTable(r.Changes, len(r.Changes)))
+		tableEnd = out.Len()
 		if len(r.Changes) == 0 {
-			out.WriteString("No rendered changes. Kustomizations and HelmReleases render the same as the base branch.\n")
+			if liveWithoutBase(r) {
+				out.WriteString("No created or changed objects. Deletions are not shown, so this is not a statement that nothing will be pruned.\n")
+			} else if r.LiveDiff != nil {
+				out.WriteString("No changes. The cluster already matches the rendered objects, and the base comparison has no deletions or HelmRelease changes.\n")
+			} else {
+				out.WriteString("No rendered changes. Kustomizations and HelmReleases render the same as the base branch.\n")
+			}
 		}
 	}
 	if r.Base != "" && len(r.Suppressed) > 0 {
@@ -72,15 +80,80 @@ func renderReport(r report, limits commentLimits) (posted, full string) {
 			details = append(details, resourceDetail{header.String(), resourceDiff(row)})
 		}
 	}
-	// Validation findings are failures, so they take their room first. The
-	// shortest rollout section stays reserved for the rollout counts.
-	validation, commentFindings, fullFindings := renderValidation(r.Validation, limits.bytes-len(summary)-len(live)-len(renderRollout(r, 0)))
-	prefix, suffix := summary[:validationAt]+validation, summary[validationAt:]
-	room := limits.bytes - len(prefix) - len(commentFindings) - len(suffix) - len(live)
-	postedSummary := prefix + commentFindings + suffix + fitRollout(r, room) + live
-	fullSummary := prefix + fullFindings + suffix + renderRollout(r, rolloutFullLimit) + live
+	hasTable := r.Base != "" && len(r.Changes) > 0
+	baseWith := func(rows int) string {
+		if !hasTable || rows >= len(r.Changes) {
+			return summary
+		}
+		return summary[:tableAt] + renderTable(r.Changes, rows) + summary[tableEnd:]
+	}
+	// Priority in the posted comment: validation findings, then table rows,
+	// then rollout entries, then drain entries. Validation's room is measured
+	// against a table with no rows and the shortest rollout and drain
+	// sections, so findings get that room before table rows, while the
+	// shortest rollout and drain sections stay reserved.
+	shortestSections := len(live) + len(renderRollout(r, 0)) + len(renderDrain(r, 0))
+	validation, commentFindings, _ := renderValidation(r.Validation, limits.bytes-len(baseWith(0))-shortestSections)
+	postedFor := func(rows int) string {
+		base := baseWith(rows)
+		prefix, suffix := base[:validationAt]+validation, base[validationAt:]
+		room := limits.bytes - len(prefix) - len(commentFindings) - len(suffix) - len(live) - len(renderDrain(r, 0))
+		rollout := fitRollout(r, room)
+		return prefix + commentFindings + suffix + rollout + fitDrain(r, limits.bytes-len(prefix)-len(commentFindings)-len(suffix)-len(live)-len(rollout)) + live
+	}
+	// Keep every table row when the posted summary fits. Otherwise keep the
+	// most rows that fit, with a "+N more" line. When even a table with no
+	// rows does not fit, the comment keeps no rows.
+	rows := len(r.Changes)
+	postedSummary := postedFor(rows)
+	if hasTable && len(postedSummary) > limits.bytes {
+		lo, hi := 0, rows-1
+		rows = 0
+		for lo <= hi {
+			mid := (lo + hi) / 2
+			if len(postedFor(mid)) <= limits.bytes {
+				rows, lo = mid, mid+1
+			} else {
+				hi = mid - 1
+			}
+		}
+		postedSummary = postedFor(rows)
+	}
+	_, _, fullFindings := renderValidation(r.Validation, limits.bytes)
+	fullSummary := summary[:validationAt] + validation + fullFindings + summary[validationAt:] + renderRollout(r, rolloutFullLimit) + renderDrain(r, drainFullLimit) + live
 	return limits.fitReport(postedSummary, fullSummary, details)
 }
+
+// writeDiffHeader says where the diff comes from and what it leaves out.
+func writeDiffHeader(out *strings.Builder, r report) {
+	if r.LiveDiff == nil {
+		fmt.Fprintf(out, "Base %s · offline\n\n", inlineCode(r.Base))
+	} else {
+		fmt.Fprintf(out, "Live diff against the cluster at %s.", inlineCode(r.Live.host))
+		if r.Base != "" {
+			fmt.Fprintf(out, " Deletions, Secret rows and HelmRelease-owned objects come from the offline comparison with base %s.", inlineCode(r.Base))
+		} else {
+			out.WriteString(" Deletions are not shown until live deletions land: pass `--base` (or FLUXPLAN_BASE) to list them from the base comparison.")
+			if r.LiveDiff.HelmRelease > 0 {
+				fmt.Fprintf(out, " HelmRelease-owned objects not compared live yet: %d.", r.LiveDiff.HelmRelease)
+			}
+		}
+		out.WriteString("\n\n")
+	}
+	if slices.ContainsFunc(r.Changes, isSecretRow) {
+		out.WriteString("CustomResourceDefinitions are not in this diff. Secrets are listed by name only, and Secret value changes are never shown. ")
+	} else {
+		out.WriteString("Secrets and CustomResourceDefinitions are not in this diff. ")
+	}
+	out.WriteString("Checksum annotations and Helm chart metadata are omitted.")
+	if r.LiveDiff != nil {
+		out.WriteString(" Live objects are compared as the cluster would store them.")
+	}
+	out.WriteString("\n\n")
+}
+
+// liveWithoutBase is a live diff with nothing to take deletions from.
+func liveWithoutBase(r report) bool { return r.LiveDiff != nil && r.Base == "" }
 
 func actionLabel(a action) string {
 	return map[action]string{created: "🟢", changed: "🟡", deleted: "🔴"}[a] + " " + string(a)
@@ -216,4 +289,24 @@ func fence(text, language string) string {
 		text += "\n"
 	}
 	return ticks + language + "\n" + text + ticks + "\n"
+}
+
+// renderTable writes the rendered-diff summary table with at most limit rows,
+// followed by a "+N more" line when rows are left out.
+func renderTable(changes []change, limit int) string {
+	if len(changes) == 0 {
+		return ""
+	}
+	var out strings.Builder
+	out.WriteString("| | Kind | Namespace/Name | Owner | What changed |\n| --- | --- | --- | --- | --- |\n")
+	shown := changes[:min(limit, len(changes))]
+	for _, row := range shown {
+		name := inlineCode(resourceName(row.Namespace, row.Name))
+		fmt.Fprintf(&out, "| %s | %s | %s | %s | %s |\n",
+			actionLabel(row.Action), cell(plain(row.Kind)), cell(name), cell(plain(row.Owner.label())), cell(plain(row.WhatChanged)))
+	}
+	if remaining := len(changes) - len(shown); remaining > 0 {
+		fmt.Fprintf(&out, "\n+%d more in the full report\n", remaining)
+	}
+	return out.String()
 }

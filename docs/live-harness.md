@@ -16,7 +16,11 @@ requests.
 - The fixture repository: `test/live/testdata/fixture/base` is committed to a
   fresh git repository, pushed to the registry with `flux push artifact` and
   the revision `main@sha1:<commit>`, and reconciled by the `apps`
-  Kustomization from `test/live/testdata/sync.yaml`.
+  Kustomization from `test/live/testdata/sync.yaml`. It holds a Namespace, a
+  ConfigMap and a Deployment with zero replicas. After Flux is ready, the
+  harness scales the Deployment to two replicas as a HorizontalPodAutoscaler
+  would, so a field manager other than `kustomize-controller` owns
+  `spec.replicas`.
 - The test identity from `test/live/testdata/identity.yaml`: the service
   account `fluxplan-live/fluxplan-ci`. It can get, list and watch common
   resources and Flux objects, and create and patch some of them for
@@ -26,6 +30,10 @@ requests.
 - `reader.kubeconfig` in the work directory, with a token for the test
   identity that expires after one hour. The token is written to a private file
   and is never printed.
+
+The live diff tests run `fluxplan --mode live` against a head checkout that
+they write, so they need flate: set `FLATE_BIN`, or put `flate` on `PATH`. The
+CI job installs it.
 
 The tests use `cluster.NewConfig`, so every request goes through fluxplan's
 dry-run-only guard. One test also uses a client without the guard, to show
@@ -44,13 +52,23 @@ that is the reader's own server, and it does nothing when no write was
 accepted. A `localhost` server counts as loopback only if every address it
 resolves to is loopback.
 
+## Dependency updates
+
+Renovate opens PRs for kind, the Flux CLI, and the tags and digests of both
+container images in `scripts/live-harness.sh`. The `kind` job runs the harness
+on each PR. When upgrading kind, check its [release notes](https://github.com/kubernetes-sigs/kind/releases)
+for a pre-built node image matching the homelab's Kubernetes minor. Renovate
+limits node updates to 1.34. Update that rule in `renovate.json5` when
+changing minors.
+
 ## Run it locally
 
 You need Docker, git, Go, kubectl, and kind and the Flux CLI at the versions
 that `bash scripts/live-harness.sh pins` prints.
 
 ```sh
-go install sigs.k8s.io/kind@v0.33.0
+kind_version=$(bash scripts/live-harness.sh pins | sed -n 's/^kind-version=//p')
+go install "sigs.k8s.io/kind@$kind_version"
 bash scripts/live-harness.sh
 ```
 

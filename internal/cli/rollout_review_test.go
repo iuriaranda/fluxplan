@@ -99,7 +99,7 @@ func TestRolloutLookupRestrictEgress(t *testing.T) {
 			code, output := runPlaceholder(t, repo, fake, args...)
 			require.Zero(t, code, output[0])
 			argv := readFile(t, fake.argv)
-			lookup := "build\n-p\n" + repo + "\n--only-kinds=PersistentVolumeClaim,Kustomization,HelmRelease\n-o\njson\n--no-progress\n"
+			lookup := "build\n-p\n" + repo + "\n--only-kinds=PersistentVolumeClaim,Kustomization,HelmRelease,PodDisruptionBudget\n-o\njson\n--no-progress\n"
 			_, tail, found := strings.Cut(argv, lookup)
 			require.True(t, found)
 			require.Equal(t, restricted, strings.HasPrefix(tail, "--restrict-egress\n"))

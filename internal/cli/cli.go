@@ -146,7 +146,7 @@ func Run(args, env []string, stdout, stderr io.Writer) int {
 	limits := commentLimits{bytes: max(0, *maxCommentBytes-len(warning)), reportURL: *reportURL}
 	comment, fullReport, err := checkRender(*flate, *path, *restrictEgress, env, stderr, &result, limits, validation)
 	rendered()
-	writeLiveOutputs(settings["GITHUB_OUTPUT"], live, stderr)
+	writeLiveOutputs(settings["GITHUB_OUTPUT"], result.Live, stderr)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "fluxplan: start flate: %v\n", err)
 		return 2
@@ -204,6 +204,9 @@ func checkRender(binary, path string, restrictEgress bool, env []string, stderr 
 			}
 		}
 	}
+	if result.Live.crds != nil {
+		validation.clusterSchemas = clusterSchemaLoader(result.Live.crds, renderCRDs(binary, path, restrictEgress, env, supply.files))
+	}
 	checked, diagnostics, err := runValidationBuild(binary, path, restrictEgress, env, supply.files, validation)
 	if errors.As(err, &exitErr) {
 		result.Status = "failed"
@@ -214,9 +217,18 @@ func checkRender(binary, path string, restrictEgress bool, env []string, stderr 
 		return "", "", err
 	}
 	result.Validation = checked
+	if checked.ClusterSchemas != nil && checked.ClusterSchemas.refused {
+		// A refused list is a configuration problem, like a refused probe: it
+		// changes the live status and shows the RBAC hint.
+		result.Live.Status, result.Live.Reason = liveFailed, checked.ClusterSchemas.Unavailable
+		if result.Status == "ok" {
+			result.Status = "partial"
+		}
+	}
 	if checked.Invalid > 0 || checked.Reason != "" {
 		result.Status = "failed"
 	}
+	api := result.Live.client
 	if result.Base != "" {
 		raw, diagnostics, err := runDiff(binary, path, result.Base, restrictEgress, env, supply.files)
 		if errors.As(err, &exitErr) {
@@ -240,6 +252,9 @@ func checkRender(binary, path string, restrictEgress bool, env []string, stderr 
 			failure := fmt.Sprintf("## ❌ Render check failed\n\nThe diff output could not be read: %s.\n", diffReadReason(err))
 			return failure, failure, nil
 		}
+		if api != nil {
+			applyLiveDiff(api, binary, path, restrictEgress, env, supply.files, result, true)
+		}
 		checkRollout(binary, path, restrictEgress, env, supply.files, result)
 		rows, err := renderSecretChanges(binary, path, basePath, baseErr, restrictEgress, env, supply.files)
 		if err != nil {
@@ -251,6 +266,10 @@ func checkRender(binary, path string, restrictEgress bool, env []string, stderr 
 			result.Changes = append(result.Changes, rows...)
 			sortChanges(result)
 		}
+	}
+	if result.Base == "" && api != nil {
+		applyLiveDiff(api, binary, path, restrictEgress, env, supply.files, result, false)
+		checkRollout(binary, path, restrictEgress, env, supply.files, result)
 	}
 	posted, full := renderReport(*result, limits)
 	result.liveSectionWritten = true
