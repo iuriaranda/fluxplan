@@ -106,7 +106,7 @@ func watchRenderRun(signals <-chan os.Signal, cancel context.CancelFunc, rendere
 		// Let command waits and archive writes finish before deleting their directories.
 		<-rendered
 		removeTrackedTempDirs()
-	}, exit)
+	}, removeTrackedTempDirs, exit)
 }
 
 // staleTempAge is how long a fluxplan temporary directory must be untouched
@@ -140,19 +140,19 @@ func sweepBaseCopiesForUID(root string, uid int) {
 }
 
 // watchBaseCopy handles at most one signal and waits for the watcher to stop.
-func watchBaseCopy(signals <-chan os.Signal, cleanup func(), exit func(int)) func() {
+func watchBaseCopy(signals <-chan os.Signal, cleanup, forced func(), exit func(int)) func() {
 	stopped := make(chan struct{})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		select {
 		case sig := <-signals:
-			handleSignal(sig, signals, cleanup, exit)
+			handleSignal(sig, signals, cleanup, forced, exit)
 		case <-stopped:
 			// Handle any signal already queued when rendering completed.
 			select {
 			case sig := <-signals:
-				handleSignal(sig, signals, cleanup, exit)
+				handleSignal(sig, signals, cleanup, forced, exit)
 			default:
 			}
 		}
@@ -164,8 +164,9 @@ func watchBaseCopy(signals <-chan os.Signal, cleanup func(), exit func(int)) fun
 }
 
 // handleSignal cleans up and exits with the signal's code. A second signal
-// exits at once, without waiting for the cleanup.
-func handleSignal(sig os.Signal, signals <-chan os.Signal, cleanup func(), exit func(int)) {
+// exits at once, without waiting for the cleanup, after one best-effort
+// removal of the temporary directories, which can hold Secret values.
+func handleSignal(sig os.Signal, signals <-chan os.Signal, cleanup, forced func(), exit func(int)) {
 	if !stopSignal(sig) {
 		return
 	}
@@ -178,6 +179,7 @@ func handleSignal(sig os.Signal, signals <-chan os.Signal, cleanup func(), exit 
 	case <-cleaned:
 		exit(signalExitCode(sig))
 	case second := <-signals:
+		forced()
 		exit(signalExitCode(second))
 	}
 }

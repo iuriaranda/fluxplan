@@ -23,7 +23,7 @@ func TestSecondSignalExitsWithoutWaitingForCleanup(t *testing.T) {
 		var releaseOnce sync.Once
 		releaseCleanup := func() { releaseOnce.Do(func() { close(release) }) }
 		var codes []int
-		stop := watchBaseCopy(signals, func() { <-release }, func(code int) { codes = append(codes, code) })
+		stop := watchBaseCopy(signals, func() { <-release }, func() {}, func(code int) { codes = append(codes, code) })
 		defer stop()
 		defer releaseCleanup()
 
@@ -44,7 +44,7 @@ func TestFirstSignalExitsAfterCleanup(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		signals := make(chan os.Signal, 1)
 		var events []string
-		stop := watchBaseCopy(signals, func() { events = append(events, "cleanup") }, func(code int) {
+		stop := watchBaseCopy(signals, func() { events = append(events, "cleanup") }, func() {}, func(code int) {
 			events = append(events, "exit "+strconv.Itoa(code))
 		})
 		defer stop()
@@ -54,7 +54,7 @@ func TestFirstSignalExitsAfterCleanup(t *testing.T) {
 	})
 }
 
-// holdsPipe starts a child that outlives its parent while holding the
+// fakeHoldingPipe starts a child that outlives its parent while holding the
 // inherited output pipe, the way a stuck grandchild would.
 func fakeHoldingPipe(t *testing.T, name string) {
 	t.Helper()
@@ -165,4 +165,37 @@ func TestPackageBuildsForWindows(t *testing.T) {
 	cmd.Env = append(os.Environ(), "GOOS=windows", "GOARCH=amd64", "CGO_ENABLED=0")
 	output, err := cmd.CombinedOutput()
 	require.NoError(t, err, "%s", output)
+}
+
+func TestSecondSignalRemovesTrackedDirectoriesBeforeExiting(t *testing.T) {
+	repo, _ := baseTestRepo(t)
+	t.Setenv("TMPDIR", t.TempDir())
+	base, err := privateTempDir(repo, baseCopyPrefix)
+	require.NoError(t, err)
+	t.Cleanup(removeTrackedTempDirs)
+
+	synctest.Test(t, func(t *testing.T) {
+		_, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		signals := make(chan os.Signal, 2)
+		rendered := make(chan struct{}) // never closed: rendering is stuck
+		var exitCodes []int
+		var baseErr error
+		stop := watchRenderRun(signals, cancel, rendered, func(code int) {
+			exitCodes = append(exitCodes, code)
+			_, baseErr = os.Lstat(base)
+		})
+		defer stop()
+		defer close(rendered)
+
+		signals <- syscall.SIGTERM
+		synctest.Wait()
+		require.DirExists(t, base, "the first signal waits for rendering to stop")
+		require.Empty(t, exitCodes)
+
+		signals <- syscall.SIGINT
+		synctest.Wait()
+		require.Equal(t, []int{130}, exitCodes)
+		require.ErrorIs(t, baseErr, os.ErrNotExist, "the base copy may hold Secret values")
+	})
 }
