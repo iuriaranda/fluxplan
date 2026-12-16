@@ -25,6 +25,8 @@ type liveCheck struct {
 	host    string
 	version string
 	hint    string
+	// crds reads the cluster's CRDs. It is set only when the probe succeeded.
+	crds crdLister
 	// required is set when an explicit --mode live cannot reach the cluster.
 	required bool
 	// client reads the cluster for the live diff when the probe succeeded.
@@ -59,6 +61,8 @@ func selectLive(mode, path, hint string) liveCheck {
 	}
 	live := liveProbeReport(client.Probe(ctx), host, hint)
 	if live.Status == liveOK {
+		live.crds = client
+		live.hint = hint
 		live.client = client
 	}
 	// An explicit --mode live requires the cluster: a missing, unusable or
