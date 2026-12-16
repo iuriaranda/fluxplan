@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	"github.com/yannh/kubeconform/pkg/resource"
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
 // kubeconformResources returns the resources kubeconform validates for one
@@ -36,17 +36,29 @@ func mappingKeyName(key *yaml.Node) (string, bool) {
 	return key.Value, true
 }
 
-// containsMergeKey reports whether any mapping in the tree has a key that
-// yaml.v3 tags !!merge. It does not follow aliases, so it takes linear time and
-// still sees every merge key, because an anchored node is visited where it is
-// written. A quoted "<<" is a !!str and is not a merge key.
+// isMergeKey reports whether a scalar key has the merge tag or is a
+// non-specific !-tagged <<. YAML v4 preserves the ! tag, but kubeconform's
+// reader (sigs.k8s.io/yaml via YAML v2) merges ! << even when quoted.
+func isMergeKey(key *yaml.Node) bool {
+	if key == nil || key.Kind != yaml.ScalarNode {
+		return false
+	}
+	if key.ShortTag() == "!!merge" {
+		return true
+	}
+	return key.Tag == "!" && key.Value == "<<"
+}
+
+// containsMergeKey reports whether any mapping in the tree has a merge key.
+// It skips aliases because anchored nodes are visited where they are written.
+// An untagged quoted "<<" is an ordinary string key.
 func containsMergeKey(node *yaml.Node) bool {
 	if node == nil || node.Kind == yaml.AliasNode {
 		return false
 	}
 	if node.Kind == yaml.MappingNode {
 		for i := 0; i+1 < len(node.Content); i += 2 {
-			if node.Content[i].ShortTag() == "!!merge" {
+			if isMergeKey(node.Content[i]) {
 				return true
 			}
 		}
