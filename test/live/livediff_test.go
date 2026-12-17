@@ -154,6 +154,8 @@ func TestLiveDiffShowsWhatTheClusterWouldChange(t *testing.T) {
 	require.NotNil(t, web, report.text)
 	require.Equal(t, "changed", web.Action)
 	require.Contains(t, web.WhatChanged, "image")
+	// The harness identity cannot list PodDisruptionBudgets. This only warns.
+	require.Contains(t, report.text, "Could not read live PodDisruptionBudgets in `fixture`")
 
 	added := report.row("ConfigMap", "added")
 	require.NotNil(t, added, report.text)

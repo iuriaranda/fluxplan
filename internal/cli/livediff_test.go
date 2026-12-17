@@ -192,6 +192,13 @@ func newFakeAPI(t *testing.T, live map[string]object) *fakeAPI {
 		api.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
+		case "/apis/policy/v1/namespaces/fixture/poddisruptionbudgets":
+			if r.Method == http.MethodGet && api.live["pdbList"] != nil {
+				_ = json.NewEncoder(w).Encode(api.live["pdbList"])
+			} else {
+				status(w, http.StatusForbidden, "Forbidden", "denied")
+			}
+			return
 		case "/version":
 			_, _ = io.WriteString(w, `{"gitVersion":"v1.34.1"}`)
 			return
