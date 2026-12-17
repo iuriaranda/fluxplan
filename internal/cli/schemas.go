@@ -4,7 +4,7 @@ package cli
 const kubernetesSchemaCommit = "e62c03bd5a52fd34ff6ac28d083e2a300e0ae7c1"
 
 // renovate: datasource=git-refs packageName=https://github.com/datreeio/CRDs-catalog currentValue=main
-const crdSchemaCommit = "b47880ea17febcd167ee477066b2dee882a5c37a"
+const crdSchemaCommit = "3b743852b824013b4c6f16fbe7668882adb3e9af"
 
 func kubernetesSchemaLocation() string {
 	return "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/" + kubernetesSchemaCommit + "/{{.NormalizedKubernetesVersion}}-standalone{{.StrictSuffix}}/{{.ResourceKind}}{{.KindSuffix}}.json"
