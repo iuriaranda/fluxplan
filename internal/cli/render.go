@@ -62,7 +62,7 @@ func renderReport(r report, limits commentLimits) (posted, full string) {
 		}
 	}
 	summary := out.String()
-	live := r.Live.markdown()
+	live := r.Live.markdown() + r.capacityMarkdown()
 	if len(r.Changes) > 0 {
 		var lastOwner string
 		for _, row := range r.Changes {

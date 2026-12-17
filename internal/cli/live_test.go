@@ -34,6 +34,9 @@ func TestOfflineModeSelection(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			args := append([]string{"--path", t.TempDir(), "--output-dir", dir, "--flate", fake.path}, tt.args...)
 			require.Equal(t, tt.code, cli.Run(args, tt.env, &stdout, &stderr))
+			if tt.name == "explicit offline" {
+				require.Contains(t, stdout.String(), "### Capacity\n\nSkipped: offline mode selected")
+			}
 			require.JSONEq(t, `{"status":"`+tt.overall+`","base":"","changes":[],"suppressed":[],"validation":{"checked":0,"skipped":0,"invalid":0},"live":{"status":"`+tt.status+`","reason":"`+tt.reason+`"}}`, readFile(t, filepath.Join(dir, "changes.json")))
 		})
 	}
@@ -119,6 +122,10 @@ func TestLiveModeDecisions(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var probes atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == "GET" && (r.URL.Path == "/api/v1/nodes" || r.URL.Path == "/api/v1/pods") {
+					_, _ = io.WriteString(w, `{"items":[]}`)
+					return
+				}
 				step := probes.Add(1)
 				if step == 1 && r.Method == "GET" && r.URL.RequestURI() == "/version" {
 					w.WriteHeader(tt.version)
@@ -144,7 +151,7 @@ func TestLiveModeDecisions(t *testing.T) {
 			require.Zero(t, cli.Run(args, env, &stdout, &stderr))
 			wantDiff := ""
 			if tt.wantStatus == "ok" {
-				wantDiff = `,"liveDiff":{"compared":0,"unchanged":0,"omittedRbac":0,"omittedPolicy":0,"notApplied":0}`
+				wantDiff = `,"capacity":{"verdict":"fit","requests":{"cpu":"0","memory":"0"},"allocatable":{"cpu":"0","memory":"0"}},"liveDiff":{"compared":0,"unchanged":0,"omittedRbac":0,"omittedPolicy":0,"notApplied":0}`
 			}
 			require.JSONEq(t, fmt.Sprintf(`{"status":%q,"base":"","changes":[],"suppressed":[],"validation":{"checked":0,"skipped":0,"invalid":0},"live":{"status":%q,"reason":%q}%s}`, tt.wantOverall, tt.wantStatus, tt.wantReason, wantDiff), readFile(t, filepath.Join(dir, "changes.json")))
 			require.EqualValues(t, tt.wantProbes, probes.Load())

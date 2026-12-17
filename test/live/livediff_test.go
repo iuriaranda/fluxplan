@@ -254,3 +254,17 @@ func TestLiveDiffTellsHelmReleaseApplyMethodsApart(t *testing.T) {
 	require.Empty(t, report.LiveDiff.Failed, report.text)
 	require.Equal(t, "ok", report.Status)
 }
+
+func TestLiveCapacityNoFitIsAWarning(t *testing.T) {
+	head := headCheckout(t, "base", 1, "registry.k8s.io/pause:3.10")
+	path := filepath.Join(head, "apps", "deployment.yaml")
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	text := strings.Replace(string(data), "      containers:", "      nodeSelector:\n        fluxplan-test: unavailable\n      containers:", 1)
+	require.NotEqual(t, string(data), text)
+	writeFile(t, path, text)
+	report := runFluxplan(t, head)
+	require.Contains(t, report.text, "⚠️ no fit")
+	require.Contains(t, report.text, "Final requests:")
+	require.Equal(t, "ok", report.Status)
+}

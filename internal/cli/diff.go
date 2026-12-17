@@ -100,6 +100,9 @@ type change struct {
 	Edits       []edit `json:"edits"`
 	manifest    any
 	workload    *workloadPair
+
+	// Live manifests used for capacity, including standalone Pods and batch workloads.
+	capacityPair *workloadPair
 }
 
 type report struct {
@@ -109,6 +112,7 @@ type report struct {
 	Changes    []change   `json:"changes"`
 	Suppressed []withheld `json:"suppressed"`
 
+	Capacity       *capacityReport   `json:"capacity,omitempty"`
 	Placeholders   []placeholderRef  `json:"placeholders,omitempty"`
 	Rollout        *rolloutReport    `json:"rollout,omitempty"`
 	RolloutWarning string            `json:"rolloutWarning,omitempty"`
