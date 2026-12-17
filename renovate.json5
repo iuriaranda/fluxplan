@@ -4,6 +4,16 @@
   "customManagers": [
     {
       "customType": "regex",
+      "managerFilePatterns": [
+        "/^scripts/live-harness\\.sh$/"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>github-releases) depName=(?<depName>\\S+)\\r?\\n[A-Z_]+_VERSION=(?<currentValue>v?\\d+\\.\\d+\\.\\d+)",
+        "# renovate: datasource=(?<datasource>docker)\\r?\\n[A-Z_]+_IMAGE=(?<depName>[^:\\s]+):(?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})"
+      ]
+    },
+    {
+      "customType": "regex",
       "managerFilePatterns": ["/^\\.github/workflows/.+\\.ya?ml$/"],
       "matchStrings": [
         "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)[ \\t]*\\r?\\n[ \\t]*[A-Z_][A-Z0-9_]*:[ \\t]*(?<currentValue>[^\\s#]+)"
@@ -21,6 +31,16 @@
     }
   ],
   "packageRules": [
+    {
+      "matchFileNames": ["scripts/live-harness.sh"],
+      "matchDepNames": ["fluxcd/flux2"],
+      "extractVersion": "^v(?<version>.+)$"
+    },
+    {
+      "description": "Keep the node image on the homelab Kubernetes minor supported by kind.",
+      "matchDepNames": ["kindest/node"],
+      "allowedVersions": "/^v1\\.34\\.\\d+$/"
+    },
     {
       "description": "flate update PRs must pass the flate-escape check.",
       "matchDepNames": ["github.com/home-operations/flate"],

@@ -59,13 +59,23 @@ that is the reader's own server, and it does nothing when no write was
 accepted. A `localhost` server counts as loopback only if every address it
 resolves to is loopback.
 
+## Dependency updates
+
+Renovate opens PRs for kind, the Flux CLI, and the tags and digests of both
+container images in `scripts/live-harness.sh`. The `kind` job runs the harness
+on each PR. When upgrading kind, check its [release notes](https://github.com/kubernetes-sigs/kind/releases)
+for a pre-built node image matching the homelab's Kubernetes minor. Renovate
+limits node updates to 1.34. Update that rule in `renovate.json5` when
+changing minors.
+
 ## Run it locally
 
 You need Docker, git, Go, kubectl, and kind and the Flux CLI at the versions
 that `bash scripts/live-harness.sh pins` prints.
 
 ```sh
-go install sigs.k8s.io/kind@v0.33.0
+kind_version=$(bash scripts/live-harness.sh pins | sed -n 's/^kind-version=//p')
+go install "sigs.k8s.io/kind@$kind_version"
 bash scripts/live-harness.sh
 ```
 

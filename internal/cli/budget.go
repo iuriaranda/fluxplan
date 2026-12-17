@@ -142,10 +142,11 @@ func (limits commentLimits) fitFailure(header, output string) (posted, full stri
 		return full, full
 	}
 
-	for _, note := range []string{
+	notes := []string{
 		"\n_Log truncated. The full output is in the full report._ See " + limits.reportLink() + ".\n",
 		"\n_Log truncated._\n",
-	} {
+	}
+	for _, note := range notes {
 		if len(header)+len(note) > limits.bytes {
 			continue
 		}
@@ -158,7 +159,11 @@ func (limits commentLimits) fitFailure(header, output string) (posted, full stri
 		if body, ok := lastBytes(output, room); ok {
 			return header + body + note, full
 		}
-		return header + note, full
+	}
+	for _, note := range notes {
+		if len(header)+len(note) <= limits.bytes {
+			return header + note, full
+		}
 	}
 	if len(header) <= limits.bytes {
 		return header, full
@@ -223,6 +228,11 @@ func lastBytes(output string, limit int) (string, bool) {
 	start := max(0, len(text)-room)
 	for start < len(text) && !utf8.RuneStart(text[start]) {
 		start++
+	}
+	// The end of the log is a multibyte character that does not fit, so only the
+	// marker would remain. Report false and let the earlier fallback apply.
+	if start == len(text) {
+		return "", false
 	}
 	if start == 0 {
 		return fence(text, ""), len(fence(text, "")) <= limit

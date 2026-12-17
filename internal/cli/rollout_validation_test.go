@@ -26,7 +26,9 @@ func TestValidationAndRolloutShareTheCommentBudget(t *testing.T) {
 		// the entries left over. Reserving the full 20-entry rollout up
 		// front would leave findings at 0 here.
 		{budget: 9000, findings: 20, entries: 16},
-		{budget: 7000, findings: 12, entries: 0},
+		// Validation findings come before table rows, so at 7000 bytes the
+		// table is shortened and all 20 findings fit.
+		{budget: 7000, findings: 20, entries: 0},
 	} {
 		t.Run(fmt.Sprint(tc.budget), func(t *testing.T) {
 			repo := fixtureRepo(t)

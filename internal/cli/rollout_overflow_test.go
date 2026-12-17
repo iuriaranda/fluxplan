@@ -22,7 +22,11 @@ func TestRolloutCommentStaysUnderGitHubLimitWhenTableFillsBudget(t *testing.T) {
 	require.Equal(t, 400, got.Rollout.Summary["rolls"])
 	comment := readFile(t, filepath.Join(dir, "comment.md"))
 	full := readFile(t, filepath.Join(dir, "report-full.md"))
-	require.Greater(t, len(comment), 60000, "the table must overflow the budget for this test to mean anything")
+	// The summary table is shortened to fit the budget, so the comment stays
+	// under it and the table ends with a "+N more" line.
+	require.LessOrEqual(t, len(comment), 60000)
+	require.Regexp(t, `\n\+\d+ more in the full report\n`, comment)
+	require.Equal(t, 400, strings.Count(full, "| 🟡 changed | Deployment |"))
 	require.Less(t, len(comment), 65536)
 	require.Contains(t, comment, "### Rollout impact\n\n400 will roll")
 	require.Contains(t, comment, "All 200 workloads are in the full report.")

@@ -338,7 +338,7 @@ func TestWatchBaseCopy(t *testing.T) {
 				signals := make(chan os.Signal, 1)
 				var events []string
 				var exitCode int
-				stop := watchBaseCopy(signals, func() { events = append(events, "cleanup") }, func(code int) {
+				stop := watchBaseCopy(signals, func() { events = append(events, "cleanup") }, func() {}, func(code int) {
 					exitCode = code
 					events = append(events, "exit")
 				})
@@ -356,7 +356,7 @@ func TestWatchBaseCopyStop(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		signals := make(chan os.Signal, 1)
 		called := false
-		stop := watchBaseCopy(signals, func() { called = true }, func(int) { called = true })
+		stop := watchBaseCopy(signals, func() { called = true }, func() {}, func(int) { called = true })
 		stop()
 		signals <- os.Interrupt
 		synctest.Wait()
@@ -369,7 +369,7 @@ func TestWatchBaseCopyStopWaitsForExit(t *testing.T) {
 		signals := make(chan os.Signal, 1)
 		release := make(chan struct{})
 		exitStarted := make(chan struct{})
-		stop := watchBaseCopy(signals, func() {}, func(int) {
+		stop := watchBaseCopy(signals, func() {}, func() {}, func(int) {
 			close(exitStarted)
 			<-release
 		})
