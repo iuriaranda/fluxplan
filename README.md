@@ -266,20 +266,27 @@ applied, so its own inventory is read too, down the tree, and its objects are
 deleted rows owned by the removed Kustomization or HelmRelease. With `--base`,
 the base rows for those objects are not repeated.
 
-Flux leaves some objects alone, and fluxplan does not report them as deleted. It
-lists them as "Not pruned", with the reason, in the live section and in the
-`heldBack` list of `changes.json`: an owner that is suspended, a Kustomization
-with `spec.prune: false`, an object with `kustomize.toolkit.fluxcd.io/prune:
-disabled` (a Kustomization's objects only), and an object with
-`helm.sh/resource-policy: keep` (a HelmRelease's objects only). For an owner that
-the head renders, the head's `spec.prune` and `spec.suspend` apply, because
-those are what Flux runs after the merge. For a removed owner, the cluster's
-apply. The markers are read with a GET of each deleted object, at most 200 per
+The live report lists retained objects under "Not pruned" and records the
+reason in `heldBack` in `changes.json`. Kustomize respects the annotation or
+label `kustomize.toolkit.fluxcd.io/prune: disabled`. Helm respects the
+annotation `helm.sh/resource-policy: keep`.
+
+For owners the head renders, the head's `spec.suspend` and `spec.prune` apply.
+Suspended owners keep their objects, as do Kustomizations with pruning off.
+For a removed owner, suspension in
+the cluster always keeps its objects. Otherwise a removed Kustomization's
+`spec.deletionPolicy` determines what happens. `Orphan` keeps everything,
+`Delete` and `WaitForTermination` delete regardless of `spec.prune`, and
+`MirrorPrune` (the default) keeps objects when `spec.prune` is false.
+
+The markers are read with a GET of each deleted object, at most 200 per
 run. A Secret is never read, so its markers are not checked, and an object that
 the cluster does not return is not checked either. `optOutUnchecked` counts both,
-and the report says so. The CRDs in a HelmRelease inventory are never reported as
-deleted, because Helm applies a chart's `crds/` directory once and never prunes
-it.
+and the report says so. For a HelmRelease, the same GET checks CRD ownership.
+A `meta.helm.sh/release-name` annotation or `app.kubernetes.io/managed-by: Helm`
+label identifies a templated CRD, which follows the usual keep policy. Without
+either marker, fluxplan skips the CRD because Helm leaves chart `crds/` entries
+in place. An unreadable CRD is reported as deleted and counted as unchecked.
 
 An owner that has no `status.inventory` says nothing about what it applied. That
 is a Kustomization that has not reconciled, and a HelmRelease that has not

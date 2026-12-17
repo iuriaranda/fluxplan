@@ -34,6 +34,7 @@ type Inventory struct {
 	Recorded              bool
 	Prune                 *bool
 	Suspend               bool
+	DeletionPolicy        string // Empty means MirrorPrune for a removed Kustomization.
 }
 
 const inventoryPageSize = 500
@@ -113,6 +114,7 @@ func (c *Client) inventoriesOf(ctx context.Context, gvk schema.GroupVersionKind)
 			if prune, found, err := unstructured.NestedBool(item.Object, "spec", "prune"); found && err == nil {
 				inventory.Prune = &prune
 			}
+			inventory.DeletionPolicy, _, _ = unstructured.NestedString(item.Object, "spec", "deletionPolicy")
 			inventory.Suspend, _, _ = unstructured.NestedBool(item.Object, "spec", "suspend")
 			entries, _, err := unstructured.NestedSlice(item.Object, "status", "inventory", "entries")
 			if err != nil {

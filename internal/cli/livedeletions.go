@@ -116,9 +116,17 @@ type inventoryDeletions struct {
 	fallback map[owner]bool
 }
 
+type lookupResult int
+
+const (
+	unchecked lookupResult = iota
+	checked
+	skipChartCRD
+)
+
 // optOutCheck looks at one object in the cluster for a marker that keeps it
-// from being pruned. checked is false when the object could not be looked at.
-type optOutCheck func(ref cluster.ObjectRef, helm bool) (reason string, checked bool)
+// from being pruned. A CRD without Helm ownership is skipped.
+type optOutCheck func(ref cluster.ObjectRef, helm bool) (string, lookupResult)
 
 type ownerSpec struct {
 	prune   *bool
@@ -147,6 +155,20 @@ func headSpecs(rendered []*unstructured.Unstructured) map[owner]ownerSpec {
 		specs[owner{Kind: obj.GetKind(), Namespace: obj.GetNamespace(), Name: obj.GetName()}] = spec
 	}
 	return specs
+}
+
+// Only removed owners run the finalizer. MirrorPrune (the default)
+// follows the same prune setting as a regular reconciliation.
+func removedKeepReason(own owner, inv cluster.Inventory) string {
+	if own.Kind == "Kustomization" && !inv.Suspend {
+		switch inv.DeletionPolicy {
+		case "Delete", "WaitForTermination":
+			return ""
+		case "Orphan":
+			return own.label() + " sets deletionPolicy: Orphan"
+		}
+	}
+	return keepReason(own, ownerSpec{inv.Prune, inv.Suspend})
 }
 
 // keepReason says why an owner leaves its objects alone, or is empty.
@@ -178,8 +200,8 @@ func apiVersionOf(ref cluster.ObjectRef) string {
 // and the head no longer renders: Flux removes it, and what it applied goes
 // with it, so its own inventory is read too, down the tree.
 //
-// An owner that is suspended, or a Kustomization with prune off, leaves its
-// objects in place, and so does an object that opts out. Those are held back,
+// Suspension, prune settings, deletion policies and object opt-outs can leave
+// objects in place. Those are held back,
 // not deleted. An owner with no recorded inventory says nothing, so it is
 // listed in noInventory and none of its rows are made up.
 //
@@ -217,10 +239,6 @@ func deletionsFromInventories(inventories []cluster.Inventory, rendered []*unstr
 				continue
 			}
 			seen[key] = true
-			if helm && ref.Group == "apiextensions.k8s.io" && ref.Kind == "CustomResourceDefinition" {
-				// Helm applies the crds/ directory once and never prunes it.
-				continue
-			}
 			reason := hold
 			if reason == "" {
 				switch omittedKind(ref.Group, ref.Kind) {
@@ -234,8 +252,12 @@ func deletionsFromInventories(inventories []cluster.Inventory, rendered []*unstr
 				if ref.Group == "" && ref.Kind == "Secret" {
 					result.optOutUnchecked++
 				} else if optOut != nil {
-					var checked bool
-					if reason, checked = optOut(ref, helm); !checked {
+					var outcome lookupResult
+					reason, outcome = optOut(ref, helm)
+					if outcome == skipChartCRD {
+						continue
+					}
+					if outcome == unchecked {
 						result.optOutUnchecked++
 					}
 				}
@@ -268,7 +290,7 @@ func deletionsFromInventories(inventories []cluster.Inventory, rendered []*unstr
 				missing(child)
 			default:
 				result.unreadable += childInventory.Unreadable
-				emit(childInventory, child, keepReason(child, ownerSpec{childInventory.Prune, childInventory.Suspend}))
+				emit(childInventory, child, removedKeepReason(child, childInventory))
 			}
 		}
 	}
@@ -349,9 +371,9 @@ const (
 // Helm's keep policy for a HelmRelease.
 func optOutLookup(ctx context.Context, api liveAPI) optOutCheck {
 	lookups := 0
-	return func(ref cluster.ObjectRef, helm bool) (string, bool) {
+	return func(ref cluster.ObjectRef, helm bool) (string, lookupResult) {
 		if lookups >= optOutLookupLimit {
-			return "", false
+			return "", unchecked
 		}
 		lookups++
 		obj := &unstructured.Unstructured{}
@@ -361,18 +383,23 @@ func optOutLookup(ctx context.Context, api liveAPI) optOutCheck {
 		obj.SetName(ref.Name)
 		live, err := api.Get(ctx, obj)
 		if err != nil || live == nil {
-			return "", false
+			return "", unchecked
 		}
 		if helm {
-			if strings.EqualFold(live.GetAnnotations()[policyMarker], "keep") {
-				return "the object has " + policyMarker + ": keep", true
+			// Helm never prunes crds/ entries. Templated CRDs have Helm ownership metadata.
+			if ref.Group == "apiextensions.k8s.io" && ref.Kind == "CustomResourceDefinition" &&
+				live.GetAnnotations()["meta.helm.sh/release-name"] == "" && live.GetLabels()["app.kubernetes.io/managed-by"] != "Helm" {
+				return "", skipChartCRD
 			}
-			return "", true
+			if strings.EqualFold(live.GetAnnotations()[policyMarker], "keep") {
+				return "the object has " + policyMarker + ": keep", checked
+			}
+			return "", checked
 		}
 		if live.GetAnnotations()[pruneMarker] == "disabled" || live.GetLabels()[pruneMarker] == "disabled" {
-			return "the object has " + pruneMarker + ": disabled", true
+			return "the object has " + pruneMarker + ": disabled", checked
 		}
-		return "", true
+		return "", checked
 	}
 }
 

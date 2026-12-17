@@ -167,11 +167,56 @@ func TestLiveDeletionsHoldBackWhatTheHeadsOwnSpecKeeps(t *testing.T) {
 	require.Len(t, run.changes.LiveDiff.HeldBack, 3)
 }
 
-func TestLiveDeletionsListAHelmReleaseThatIsRemovedButNotItsCRDs(t *testing.T) {
-	api := newFakeAPI(t, nil)
+func TestLiveDeletionsRemovedPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		spec object
+		keep bool
+	}{
+		{"delete", object{"deletionPolicy": "Delete", "prune": false}, false},
+		{"wait", object{"deletionPolicy": "WaitForTermination", "prune": false}, false},
+		{"orphan", object{"deletionPolicy": "Orphan", "prune": true}, true},
+		{"paused", object{"deletionPolicy": "Delete", "suspend": true}, true},
+		{"default", object{"prune": false}, true},
+		{"mirror", object{"deletionPolicy": "MirrorPrune", "prune": true}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := newFakeAPI(t, nil)
+			api.serveInventories(inventoryOf("Kustomization", "flux-system", "apps", kustomizationID("flux-system", "gone")),
+				withSpec(inventoryOf("Kustomization", "flux-system", "gone", "fixture_child__ConfigMap"), tc.spec))
+			run := runLive(t, api, owned(apps, ldConfigMap("fixture", "settings", "head")))
+			require.Zero(t, run.code, run.stderr)
+			want := []rowKey{{"deleted", "Kustomization", "flux-system", "gone", "live", appsOwner}}
+			if tc.keep {
+				require.Len(t, run.changes.LiveDiff.HeldBack, 1)
+				require.Equal(t, "child", run.changes.LiveDiff.HeldBack[0].Name)
+			} else {
+				require.Empty(t, run.changes.LiveDiff.HeldBack)
+				want = append(want, rowKey{"deleted", "ConfigMap", "fixture", "child", "live", "Kustomization flux-system/gone"})
+			}
+			require.ElementsMatch(t, want, deletedRows(run))
+		})
+	}
+}
+
+func TestLiveDeletionsHelmCRDs(t *testing.T) {
+	crd := func(name string, annotations, labels object) object {
+		return object{"apiVersion": "apiextensions.k8s.io/v1", "kind": "CustomResourceDefinition", "metadata": object{"name": name + ".example.test", "annotations": annotations, "labels": labels}}
+	}
+	api := newFakeAPI(t, map[string]object{
+		"configmaps/fixture/chart-cm":                    stored(ldConfigMap("fixture", "chart-cm", "x"), "2"),
+		"customresourcedefinitions//foos.example.test":   crd("foos", object{}, object{}),
+		"customresourcedefinitions//bars.example.test":   crd("bars", object{"meta.helm.sh/release-name": "chart"}, object{}),
+		"customresourcedefinitions//labels.example.test": crd("labels", object{}, object{"app.kubernetes.io/managed-by": "Helm"}),
+		"customresourcedefinitions//kept.example.test":   crd("kept", object{"helm.sh/resource-policy": "keep"}, object{"app.kubernetes.io/managed-by": "Helm"}),
+	})
 	api.serveInventories(
 		inventoryOf("Kustomization", "flux-system", "apps", helmReleaseID("fixture", "gone-chart")),
-		inventoryOf("HelmRelease", "fixture", "gone-chart", "fixture_chart-cm__ConfigMap", "_foos.example.test_apiextensions.k8s.io_CustomResourceDefinition"),
+		inventoryOf("HelmRelease", "fixture", "gone-chart", "fixture_chart-cm__ConfigMap",
+			"_labels.example.test_apiextensions.k8s.io_CustomResourceDefinition",
+			"_kept.example.test_apiextensions.k8s.io_CustomResourceDefinition",
+			"_missing.example.test_apiextensions.k8s.io_CustomResourceDefinition",
+			"_foos.example.test_apiextensions.k8s.io_CustomResourceDefinition"),
 		inventoryOf("HelmRelease", "fixture", "chart", "fixture_live-cm__ConfigMap", "_bars.example.test_apiextensions.k8s.io_CustomResourceDefinition"),
 	)
 	run := runLiveWith(t, api, liveOptions{rendered: []object{
@@ -183,8 +228,13 @@ func TestLiveDeletionsListAHelmReleaseThatIsRemovedButNotItsCRDs(t *testing.T) {
 	require.ElementsMatch(t, []rowKey{
 		{"deleted", "HelmRelease", "fixture", "gone-chart", "live", appsOwner},
 		{"deleted", "ConfigMap", "fixture", "chart-cm", "live", "HelmRelease fixture/gone-chart"},
-	}, deletedRows(run), "Helm keeps the CRDs of a chart's crds/ directory on upgrade and on uninstall")
-	require.Empty(t, run.changes.LiveDiff.HeldBack)
+		{"deleted", "CustomResourceDefinition", "", "bars.example.test", "live", "HelmRelease fixture/chart"},
+		{"deleted", "CustomResourceDefinition", "", "labels.example.test", "live", "HelmRelease fixture/gone-chart"},
+		{"deleted", "CustomResourceDefinition", "", "missing.example.test", "live", "HelmRelease fixture/gone-chart"},
+	}, deletedRows(run))
+	require.Equal(t, 2, run.changes.LiveDiff.OptOutUnchecked) // removed HelmRelease and unreadable CRD
+	require.Len(t, run.changes.LiveDiff.HeldBack, 1)
+	require.Equal(t, "kept.example.test", run.changes.LiveDiff.HeldBack[0].Name)
 }
 
 func TestLiveDeletionsFlagAnOwnerWithoutAnInventory(t *testing.T) {
