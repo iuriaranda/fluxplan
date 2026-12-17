@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -24,6 +25,7 @@ type capacityReport struct {
 	Reason  string  `json:"reason,omitempty"`
 	Final   amounts `json:"requests"`
 	Pool    amounts `json:"allocatable"`
+	Change  amounts `json:"change"`
 }
 type amounts struct {
 	CPU    resource.Quantity `json:"cpu"`
@@ -41,7 +43,10 @@ func (a amounts) scaled(n int64) amounts {
 	return b
 }
 
-func (a *amounts) add(b amounts) { a.CPU.Add(b.CPU); a.Memory.Add(b.Memory) }
+func (a *amounts) add(b amounts) {
+	a.CPU.Add(b.CPU)
+	a.Memory.Add(b.Memory)
+}
 
 func (a amounts) fits(b amounts) bool { return a.CPU.Cmp(b.CPU) <= 0 && a.Memory.Cmp(b.Memory) <= 0 }
 
@@ -155,6 +160,13 @@ func checkCapacity(r *report) {
 	s, err := api.Capacity(ctx, jobs)
 	if err != nil {
 		r.Capacity = &capacityReport{Reason: err.Error()}
+		var denied *cluster.ListError
+		if errors.As(err, &denied) && (denied.Kind == cluster.Forbidden || denied.Kind == cluster.Unauthorized) {
+			r.Live.Status, r.Live.Reason = liveFailed, err.Error()
+			if r.Status == "ok" {
+				r.Status = "partial"
+			}
+		}
 		return
 	}
 	r.Capacity = projectCapacity(s, r.Changes)
@@ -255,6 +267,7 @@ func projectCapacity(s cluster.CapacitySnapshot, rows []change) *capacityReport 
 	for i := range s.Pods {
 		q.observe(&s.Pods[i], jobs)
 	}
+	before := q.report.Final.scaled(1)
 	for _, row := range rows {
 		if capacityKind(row) {
 			if err := q.apply(row); err != nil {
@@ -262,6 +275,8 @@ func projectCapacity(s cluster.CapacitySnapshot, rows []change) *capacityReport 
 			}
 		}
 	}
+	q.report.Change = q.report.Final.scaled(1)
+	q.report.Change.add(before.scaled(-1))
 	q.report.Verdict = "fit"
 	if !q.peak.fits(q.pending) || !q.steady.fits(q.pending) {
 		q.report.Verdict = "no fit"
@@ -443,7 +458,11 @@ func (r report) capacityMarkdown() string {
 		if r.Live.Status == liveOK || r.Live.Status == "" {
 			return ""
 		}
-		return heading + "Skipped: " + plain(r.Live.Reason) + ".\n"
+		reason := r.Live.Reason
+		if reason == "" {
+			reason = "offline mode"
+		}
+		return heading + "Skipped: " + plain(reason) + ".\n"
 	}
 	if c.Reason != "" {
 		return heading + "Unavailable: " + plain(c.Reason) + ".\n"
@@ -455,9 +474,15 @@ func (r report) capacityMarkdown() string {
 	bar := func(a, b resource.Quantity) string {
 		n := 0
 		if b.Sign() > 0 {
-			n = int(min(10., 10*a.AsApproximateFloat64()/b.AsApproximateFloat64()))
+			n = int(max(0., min(10., 10*a.AsApproximateFloat64()/b.AsApproximateFloat64())))
 		}
 		return strings.Repeat("█", n) + strings.Repeat("░", 10-n)
 	}
-	return fmt.Sprintf("%s**%s**\n\nCPU `%s` · Memory `%s`\n\nFinal requests: CPU %s / %s, memory %s / %s.\n", heading, verdict, bar(c.Final.CPU, c.Pool.CPU), bar(c.Final.Memory, c.Pool.Memory), c.Final.CPU.String(), c.Pool.CPU.String(), c.Final.Memory.String(), c.Pool.Memory.String())
+	signed := func(q resource.Quantity) string {
+		if q.Sign() > 0 {
+			return "+" + q.String()
+		}
+		return q.String()
+	}
+	return fmt.Sprintf("%s**%s**\n\nCPU `%s` · Memory `%s`\n\nFinal requests: CPU %s / %s, memory %s / %s. Change: %s CPU, %s memory.\n", heading, verdict, bar(c.Final.CPU, c.Pool.CPU), bar(c.Final.Memory, c.Pool.Memory), c.Final.CPU.String(), c.Pool.CPU.String(), c.Final.Memory.String(), c.Pool.Memory.String(), signed(c.Change.CPU), signed(c.Change.Memory))
 }

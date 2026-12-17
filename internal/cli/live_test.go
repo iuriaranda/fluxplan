@@ -151,7 +151,7 @@ func TestLiveModeDecisions(t *testing.T) {
 			require.Zero(t, cli.Run(args, env, &stdout, &stderr))
 			wantDiff := ""
 			if tt.wantStatus == "ok" {
-				wantDiff = `,"capacity":{"verdict":"fit","requests":{"cpu":"0","memory":"0"},"allocatable":{"cpu":"0","memory":"0"}},"liveDiff":{"compared":0,"unchanged":0,"omittedRbac":0,"omittedPolicy":0,"notApplied":0}`
+				wantDiff = `,"capacity":{"verdict":"fit","requests":{"cpu":"0","memory":"0"},"allocatable":{"cpu":"0","memory":"0"},"change":{"cpu":"0","memory":"0"}},"liveDiff":{"compared":0,"unchanged":0,"omittedRbac":0,"omittedPolicy":0,"notApplied":0}`
 			}
 			require.JSONEq(t, fmt.Sprintf(`{"status":%q,"base":"","changes":[],"suppressed":[],"validation":{"checked":0,"skipped":0,"invalid":0},"live":{"status":%q,"reason":%q}%s}`, tt.wantOverall, tt.wantStatus, tt.wantReason, wantDiff), readFile(t, filepath.Join(dir, "changes.json")))
 			require.EqualValues(t, tt.wantProbes, probes.Load())
@@ -188,4 +188,29 @@ func TestLiveKubeconfigCanaries(t *testing.T) {
 			require.False(t, strings.Contains(content, canary), "an output contained kubeconfig or hint data")
 		}
 	}
+}
+
+func TestCapacityReadRefused(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/version":
+			_, _ = io.WriteString(w, `{"gitVersion":"v1.35.0"}`)
+		case "/api/v1/namespaces":
+			_, _ = io.WriteString(w, "{}")
+		case "/api/v1/nodes":
+			http.Error(w, "private server message", http.StatusForbidden)
+		default:
+			t.Errorf("unexpected read %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+	dir := t.TempDir()
+	var stdout, stderr bytes.Buffer
+	code := cli.Run([]string{"--mode", "live", "--kubeconfig", liveConfig(t, server.URL, ""), "--path", t.TempDir(), "--output-dir", dir, "--flate", newFakeFlate(t, "", "", 0).path, "--rbac-hint", "Ask for node list access"}, nil, &stdout, &stderr)
+	require.Zero(t, code, stderr.String())
+	require.Contains(t, stdout.String(), "HTTP 403")
+	require.Contains(t, stdout.String(), "Ask for node list access")
+	require.NotContains(t, stdout.String(), "private server message")
+	require.Contains(t, readFile(t, filepath.Join(dir, "changes.json")), `"status":"partial"`)
 }

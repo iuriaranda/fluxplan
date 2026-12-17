@@ -93,6 +93,7 @@ func TestCapacityPlacementAndReport(t *testing.T) {
 			require.Equal(t, tc.verdict, c.Verdict)
 			md := (report{Capacity: c}).capacityMarkdown()
 			require.Contains(t, md, "Final requests: CPU "+tc.cpu+" / 2, memory 512Mi / 2Gi.")
+			require.Contains(t, md, "Change: +"+tc.cpu+" CPU, +512Mi memory.")
 			if tc.verdict == "fit" {
 				require.Contains(t, md, "**fit**")
 				require.Contains(t, md, "CPU `███░░░░░░░`")

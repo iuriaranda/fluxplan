@@ -26,7 +26,7 @@ func capacityList[T any](ctx context.Context, c *Client, path string) ([]T, erro
 	for pages := 0; pages < 1000; pages++ {
 		resp, result := c.get(ctx, path, query.Encode())
 		if result.Kind != Reachable {
-			return nil, fmt.Errorf("list %s: %s", path, result.Reason)
+			return nil, &ListError{Kind: result.Kind, Reason: fmt.Sprintf("list %s: %s", path, result.Reason)}
 		}
 		var page struct {
 			Metadata metav1.ListMeta

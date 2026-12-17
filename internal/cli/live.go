@@ -170,6 +170,8 @@ func (live liveCheck) markdown() string {
 			text += " " + plain(live.hint)
 		}
 		return text + "\n"
+	case liveOffline:
+		return heading + "Skipped: offline mode.\n"
 	default:
 		return heading + "Skipped: offline mode. The live diff, capacity and live rollout facts need cluster access.\n"
 	}

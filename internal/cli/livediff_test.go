@@ -195,6 +195,12 @@ func newFakeAPI(t *testing.T, live map[string]object) *fakeAPI {
 		case "/version":
 			_, _ = io.WriteString(w, `{"gitVersion":"v1.34.1"}`)
 			return
+		case "/api/v1/nodes":
+			_, _ = io.WriteString(w, `{"items":[{"metadata":{"name":"worker"},"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"2","memory":"4Gi"}}}]}`)
+			return
+		case "/api/v1/pods":
+			_, _ = io.WriteString(w, `{"items":[]}`)
+			return
 		case "/api/v1/namespaces":
 			_, _ = io.WriteString(w, `{}`)
 			return
