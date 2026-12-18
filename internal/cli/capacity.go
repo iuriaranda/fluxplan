@@ -33,11 +33,11 @@ type amounts struct {
 }
 
 func resources(r core.ResourceList) amounts {
-	return amounts{r.Cpu().DeepCopy(), r.Memory().DeepCopy()}
+	return amounts{*r.Cpu(), *r.Memory()}
 }
 
 func (a amounts) scaled(n int64) amounts {
-	b := amounts{a.CPU.DeepCopy(), a.Memory.DeepCopy()}
+	b := amounts{a.CPU, a.Memory}
 	b.CPU.Mul(n)
 	b.Memory.Mul(n)
 	return b
