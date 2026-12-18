@@ -42,6 +42,8 @@ func newCRDCluster(t *testing.T, status int, items ...string) *crdCluster {
 		cluster.requests = append(cluster.requests, r.Method+" "+r.URL.RequestURI())
 		cluster.mu.Unlock()
 		switch {
+		case r.URL.Path == "/api/v1/nodes" || r.URL.Path == "/api/v1/pods":
+			_, _ = io.WriteString(w, `{"items":[]}`)
 		case r.URL.Path == "/version":
 			_, _ = io.WriteString(w, `{"gitVersion":"v1.30.1"}`)
 		case r.URL.Path == "/api/v1/namespaces":
@@ -115,7 +117,7 @@ func TestLiveWithoutRenderedResourcesDoesNotListCRDs(t *testing.T) {
 	require.Zero(t, code, stderr)
 	require.NotContains(t, comment, "Schemas for custom resources")
 	require.NotContains(t, changes, "clusterSchemas")
-	require.Equal(t, []string{"GET /version", "GET /api/v1/namespaces?limit=1"}, cluster.seen())
+	require.Equal(t, []string{"GET /version", "GET /api/v1/namespaces?limit=1", "GET /api/v1/nodes?limit=100", "GET /api/v1/pods?limit=100"}, cluster.seen())
 }
 
 func TestLiveCountsCRDsThatCannotBeConverted(t *testing.T) {

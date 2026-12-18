@@ -102,6 +102,9 @@ type change struct {
 	workload    *workloadPair
 	// identityOnly is a row known by identity alone, as an inventory entry is.
 	identityOnly bool
+
+	// Live manifests used for capacity, including standalone Pods and batch workloads.
+	capacityPair *workloadPair
 }
 
 type report struct {
@@ -111,6 +114,7 @@ type report struct {
 	Changes    []change   `json:"changes"`
 	Suppressed []withheld `json:"suppressed"`
 
+	Capacity       *capacityReport   `json:"capacity,omitempty"`
 	Placeholders   []placeholderRef  `json:"placeholders,omitempty"`
 	Rollout        *rolloutReport    `json:"rollout,omitempty"`
 	RolloutWarning string            `json:"rolloutWarning,omitempty"`

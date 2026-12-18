@@ -259,7 +259,7 @@ func TestOfflineReportStdout(t *testing.T) {
 func TestLiveChecksAreSkippedOffline(t *testing.T) {
 	code, dir, _, stderr := runOffline(t, flateResult{stdout: `{}`}, nil, nil)
 	require.Zero(t, code, stderr)
-	require.Contains(t, readFile(t, filepath.Join(dir, "comment.md")), "### Live checks\n\nSkipped: offline mode. The live diff, capacity and live rollout facts need cluster access.")
+	require.Contains(t, readFile(t, filepath.Join(dir, "comment.md")), "### Live checks\n\nSkipped: offline mode.\n\n### Capacity\n\nSkipped: no kubeconfig configured.")
 }
 
 func TestOfflineDiffHintsAndNamedListEdits(t *testing.T) {

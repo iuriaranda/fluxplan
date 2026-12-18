@@ -33,6 +33,7 @@ type liveCheck struct {
 	client interface {
 		liveAPI
 		ZeroDisruptionBudgets(context.Context, string) ([]string, error)
+		Capacity(context.Context, bool) (cluster.CapacitySnapshot, error)
 	}
 	// diffed is set when the live diff is part of the report.
 	diffed bool
@@ -173,6 +174,8 @@ func (live liveCheck) markdown() string {
 			text += " " + plain(live.hint)
 		}
 		return text + "\n"
+	case liveOffline:
+		return heading + "Skipped: offline mode.\n"
 	default:
 		return heading + "Skipped: offline mode. The live diff, capacity and live rollout facts need cluster access.\n"
 	}
@@ -180,9 +183,9 @@ func (live liveCheck) markdown() string {
 
 func liveScope(diffed bool) string {
 	if diffed {
-		return "The live diff is part of this report. Capacity and live rollout facts are not part of this release yet."
+		return "The live diff is part of this report. Live rollout facts are not part of this release yet."
 	}
-	return "The live diff, capacity and live rollout facts are not part of this release yet."
+	return "The live diff and live rollout facts are not part of this release yet."
 }
 
 func writeLiveOutputs(path string, live liveCheck, stderr io.Writer) {

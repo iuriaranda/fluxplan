@@ -274,6 +274,7 @@ func checkRender(binary, path string, restrictEgress bool, env []string, stderr 
 		applyLiveDiff(api, binary, path, restrictEgress, env, supply.files, result, false)
 		checkRollout(binary, path, restrictEgress, env, supply.files, result)
 	}
+	checkCapacity(result)
 	posted, full := renderReport(*result, limits)
 	result.liveSectionWritten = true
 	return posted, full, nil

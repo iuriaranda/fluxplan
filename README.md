@@ -200,8 +200,11 @@ plugins run with fluxplan's environment.
 Before rendering, fluxplan requests `GET /version` and lists namespaces with
 `GET /api/v1/namespaces?limit=1` to check read permission. The probe uses a
 15-second request context. When the probe succeeds, fluxplan also computes the
-live diff for objects that a Kustomization owns. Capacity and live rollout
-facts are pending.
+live diff for objects that a Kustomization owns. The capacity check lists
+nodes and pods, and lists Jobs when a CronJob changes. It projects CPU and
+memory requests against each eligible node, including temporary rollout surge.
+The report shows final usage and warns if the changed workloads do not fit.
+Offline runs mark capacity as skipped.
 
 The live diff renders the head with flate, then sends each rendered object to
 the API server as a server-side dry-run apply with `force=true` and diffs the

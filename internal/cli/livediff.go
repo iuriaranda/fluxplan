@@ -466,6 +466,9 @@ func compareLive(ctx context.Context, api liveAPI, job *liveJob) liveOutcome {
 		if isWorkload(row) {
 			row.workload = &workloadPair{nil, cloneObject(manifest)}
 		}
+		if capacityKind(row) {
+			row.capacityPair = &workloadPair{nil, manifest}
+		}
 		return liveOutcome{row: &row}
 	}
 	if applyErr != nil {
@@ -483,6 +486,9 @@ func compareLive(ctx context.Context, api liveAPI, job *liveJob) liveOutcome {
 			return liveOutcome{rolloutOnly: &row}
 		}
 		return liveOutcome{unchanged: true}
+	}
+	if capacityKind(row) {
+		row.capacityPair = &workloadPair{current.Object, after}
 	}
 	row.WhatChanged = hint(row.Edits)
 	return liveOutcome{row: &row}

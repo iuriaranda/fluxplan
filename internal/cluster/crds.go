@@ -22,7 +22,7 @@ var (
 	crdTotalBytes int64 = 128 << 20
 )
 
-// ListError is a failed CRD list. Its text is a fixed reason that never
+// ListError is a failed cluster list. Its text is a fixed reason that never
 // carries the server's reply.
 type ListError struct {
 	Kind   ProbeKind
