@@ -9,7 +9,7 @@ requests.
 ## What the harness sets up
 
 - A kind cluster named `fluxplan-live`, from a node image pinned by digest in
-  `scripts/live-harness.sh`.
+  `scripts/live-harness-pins.sh`.
 - A local OCI registry container on the kind network, also pinned by digest.
 - Flux's source-controller, kustomize-controller and helm-controller, at the
   version of the pinned Flux CLI. helm-controller is there for its CRDs; no
@@ -62,7 +62,7 @@ resolves to is loopback.
 ## Dependency updates
 
 Renovate opens PRs for kind, the Flux CLI, and the tags and digests of both
-container images in `scripts/live-harness.sh`. The `kind` job runs the harness
+container images in `scripts/live-harness-pins.sh`. The `kind` job runs the harness
 on each PR. When upgrading kind, check its [release notes](https://github.com/kubernetes-sigs/kind/releases)
 for a pre-built node image matching the homelab's Kubernetes minor. Renovate
 limits node updates to 1.34. Update that rule in `renovate.json5` when

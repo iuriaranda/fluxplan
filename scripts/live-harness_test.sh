@@ -9,19 +9,8 @@ trap 'rm -rf "$tmp"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "ok: $*"; }
 
-# read_pin NAME REGEX prints the version pinned in live-harness.sh, so Renovate bumps stay in one place.
-read_pin() {
-  local line v
-  line=$(grep -E "^$1=" "$script" | head -n 1 || true)
-  [ -n "$line" ] || fail "$1 must be set in $script"
-  v=${line#"$1="}
-  v=${v%\"}
-  v=${v#\"}
-  [[ $v =~ $2 ]] || fail "$1 in $script must match $2, got '$v'"
-  printf '%s' "$v"
-}
-KIND_VERSION=$(read_pin KIND_VERSION '^v[0-9]+\.[0-9]+\.[0-9]+$')
-FLUX_VERSION=$(read_pin FLUX_VERSION '^[0-9]+\.[0-9]+\.[0-9]+$')
+# shellcheck source=scripts/live-harness-pins.sh
+. "$here/live-harness-pins.sh"
 
 canary="synthetic-token-canary-0123456789"
 mkdir -p "$tmp/bin"
