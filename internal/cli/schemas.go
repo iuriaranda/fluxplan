@@ -1,7 +1,7 @@
 package cli
 
 // renovate: datasource=git-refs packageName=https://github.com/yannh/kubernetes-json-schema currentValue=master
-const kubernetesSchemaCommit = "e62c03bd5a52fd34ff6ac28d083e2a300e0ae7c1"
+const kubernetesSchemaCommit = "d1c4696e4196b30341bd6831f1eaead0585ce936"
 
 // renovate: datasource=git-refs packageName=https://github.com/datreeio/CRDs-catalog currentValue=main
 const crdSchemaCommit = "3b743852b824013b4c6f16fbe7668882adb3e9af"
