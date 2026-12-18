@@ -9,7 +9,7 @@ import (
 )
 
 func drainFixtureReport(live string, count int) report {
-	drain := &drainReport{MissingPDB: []drainWorkload{}, live: live == liveOK}
+	drain := &drainReport{MissingPDB: []drainWorkload{}}
 	for i := 0; i < count; i++ {
 		drain.MissingPDB = append(drain.MissingPDB, drainWorkload{"Deployment", "apps", "app-" + string(rune('a'+i%26)) + strings.Repeat("x", i/26), 2})
 	}
@@ -22,8 +22,10 @@ func TestDrainSkippedLineIsWordedByMode(t *testing.T) {
 	require.NotContains(t, offline, "not checked yet")
 
 	live := renderDrain(drainFixtureReport(liveOK, 1), drainCommentLimit)
-	require.Contains(t, live, "(disruptionsAllowed: 0) is not checked yet.")
+	require.Contains(t, live, "No live PodDisruptionBudget reported zero allowed disruptions.")
 	require.NotContains(t, live, "offline mode")
+	fallback := renderDrain(drainFixtureReport(liveFallback, 1), drainCommentLimit)
+	require.Contains(t, fallback, "fell back to offline mode")
 }
 
 // Validation findings are failures, so they get room before the drain section.

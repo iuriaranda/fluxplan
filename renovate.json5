@@ -5,7 +5,7 @@
     {
       "customType": "regex",
       "managerFilePatterns": [
-        "/^scripts/live-harness\\.sh$/"
+        "/^scripts/live-harness-pins\\.sh$/"
       ],
       "matchStrings": [
         "# renovate: datasource=(?<datasource>github-releases) depName=(?<depName>\\S+)\\r?\\n[A-Z_]+_VERSION=(?<currentValue>v?\\d+\\.\\d+\\.\\d+)",
@@ -32,7 +32,7 @@
   ],
   "packageRules": [
     {
-      "matchFileNames": ["scripts/live-harness.sh"],
+      "matchFileNames": ["scripts/live-harness-pins.sh"],
       "matchDepNames": ["fluxcd/flux2"],
       "extractVersion": "^v(?<version>.+)$"
     },

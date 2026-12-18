@@ -29,8 +29,12 @@ type liveCheck struct {
 	crds crdLister
 	// required is set when an explicit --mode live cannot reach the cluster.
 	required bool
-	// client reads the cluster for the live diff when the probe succeeded.
-	client *cluster.Client
+	// client reads the cluster for the live diff and drain check when the probe succeeded.
+	client interface {
+		liveAPI
+		ZeroDisruptionBudgets(context.Context, string) ([]string, error)
+		Capacity(context.Context, bool) (cluster.CapacitySnapshot, error)
+	}
 	// diffed is set when the live diff is part of the report.
 	diffed bool
 }

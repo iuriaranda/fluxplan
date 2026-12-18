@@ -9,7 +9,7 @@ requests.
 ## What the harness sets up
 
 - A kind cluster named `fluxplan-live`, from a node image pinned by digest in
-  `scripts/live-harness.sh`.
+  `scripts/live-harness-pins.sh`.
 - A local OCI registry container on the kind network, also pinned by digest.
 - Flux's source-controller, kustomize-controller and helm-controller, at the
   version of the pinned Flux CLI. helm-controller is there for its CRDs; no
@@ -17,8 +17,11 @@ requests.
 - The fixture repository: `test/live/testdata/fixture/base` is committed to a
   fresh git repository, pushed to the registry with `flux push artifact` and
   the revision `main@sha1:<commit>`, and reconciled by the `apps`
-  Kustomization from `test/live/testdata/sync.yaml`. It holds a Namespace, a
-  ConfigMap and a Deployment with zero replicas. After Flux is ready, the
+  Kustomization from `test/live/testdata/sync.yaml`. It holds a Namespace, two
+  ConfigMaps, a Deployment with zero replicas and a Secret that holds a
+  placeholder and no credential. The head checkouts of the live tests keep all
+  of them, except in the tests that delete resources, which drop some. The
+  `apps` Kustomization's `status.inventory` lists all of them. After Flux is ready, the
   harness scales the Deployment to two replicas as a HorizontalPodAutoscaler
   would, so a field manager other than `kustomize-controller` owns
   `spec.replicas`. The seed also applies one ConfigMap for each of three
@@ -59,7 +62,7 @@ resolves to is loopback.
 ## Dependency updates
 
 Renovate opens PRs for kind, the Flux CLI, and the tags and digests of both
-container images in `scripts/live-harness.sh`. The `kind` job runs the harness
+container images in `scripts/live-harness-pins.sh`. The `kind` job runs the harness
 on each PR. When upgrading kind, check its [release notes](https://github.com/kubernetes-sigs/kind/releases)
 for a pre-built node image matching the homelab's Kubernetes minor. Renovate
 limits node updates to 1.34. Update that rule in `renovate.json5` when

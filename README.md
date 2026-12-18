@@ -248,17 +248,69 @@ already exists, and `kustomize.toolkit.fluxcd.io/reconcile: disabled`, each as a
 annotation or a label. An object marked `IfNotPresent` that is missing is still
 a created row. These markers do not apply to HelmRelease-owned objects.
 
-Without `--base`, the live diff does not show deletions, and the report says so
-instead of counting zero. Live deletions come with the Flux inventory work. With
-`--base`, deletions and Secret rows come from the offline comparison. An object
-that the head moves to another Kustomization is not a deletion, so the base
-comparison's deleted row is dropped when the head still renders it. Each row in
-`changes.json` has a `source` of `live` or `base`.
+Deletions come from the Flux inventories. fluxplan lists every Kustomization
+(`status.inventory`) and every HelmRelease (`status.inventory`, Flux 2.8 and
+later) and reports an object that an inventory lists and the head no longer
+renders as deleted, with the owner that applied it. An inventory entry has a
+namespace, a name, a group and a kind and no content, so a deleted row is known
+by identity and has no drill-down. Secrets are included the same way, by
+identity, and a Secret that the head adds and that no inventory lists is a
+created row. fluxplan never reads a Secret in the cluster. Deleted Role,
+ClusterRole, RoleBinding and ClusterRoleBinding objects and deleted admission
+policy objects are counted and not listed. A cluster-scoped kind has no
+namespace. CustomResourceDefinitions are compared by identity too, so a CRD that
+the head still renders is not a deletion.
+
+Only the owners that the head renders are compared, because an inventory of a
+Kustomization that is not in the render describes something the checkout does
+not. There is one exception. When a compared inventory lists a Kustomization or
+a HelmRelease that the head no longer renders, Flux removes it and what it
+applied, so its own inventory is read too, down the tree, and its objects are
+deleted rows owned by the removed Kustomization or HelmRelease. With `--base`,
+the base rows for those objects are not repeated.
+
+The live report lists retained objects under "Not pruned" and records the
+reason in `heldBack` in `changes.json`. Kustomize respects the annotation or
+label `kustomize.toolkit.fluxcd.io/prune: disabled`. Helm respects the
+annotation `helm.sh/resource-policy: keep`.
+
+For owners the head renders, the head's `spec.suspend` and `spec.prune` apply.
+Suspended owners keep their objects, as do Kustomizations with pruning off.
+For a removed owner, suspension in
+the cluster always keeps its objects. Otherwise a removed Kustomization's
+`spec.deletionPolicy` determines what happens. `Orphan` keeps everything,
+`Delete` and `WaitForTermination` delete regardless of `spec.prune`, and
+`MirrorPrune` (the default) keeps objects when `spec.prune` is false.
+
+The markers are read with a GET of each deleted object, at most 200 per
+run. A Secret is never read, so its markers are not checked, and an object that
+the cluster does not return is not checked either. `optOutUnchecked` counts both,
+and the report says so. For a HelmRelease, the same GET checks CRD ownership.
+A `meta.helm.sh/release-name` annotation or `app.kubernetes.io/managed-by: Helm`
+label identifies a templated CRD, which follows the usual keep policy. Without
+either marker, fluxplan skips the CRD because Helm leaves chart `crds/` entries
+in place. An unreadable CRD is reported as deleted and counted as unchecked.
+
+An owner that has no `status.inventory` says nothing about what it applied. That
+is a Kustomization that has not reconciled, and a HelmRelease that has not
+installed, upgraded or rolled back under Flux 2.8 or later. The report lists it
+in `noInventory`, sets `status` to `partial`, does not show Secrets of that
+owner as created, and, with `--base`, takes that owner's deletions from the
+offline comparison. An object that the head moves to another owner is not a
+deletion. An inventory entry that cannot be parsed makes `status` `partial`.
+When the inventories cannot be read, for example because the CI identity cannot
+list Kustomizations, `status` is `partial` and the report says why. The same
+holds when the head's Secrets and CRDs cannot be listed. With `--base`, the
+deletions and the Secret rows then come from the offline comparison as before,
+and without it no deletions are shown. A head that renders no Flux owner compares
+no inventory, and the report says so (`noFluxOwner`). With `--base` the offline
+comparison supplies the deletions. A Secret that no label ties to an owner has an
+empty owner. Each row in `changes.json` has a `source` of `live` or `base`.
 
 An object that cannot be compared, for example because the cluster refuses the
 dry run, is listed with a fixed reason and sets `status` to `partial`. The CI
-identity needs `create` and `patch` for the kinds that it compares. The
-transport guard still allows only reads and dry-run applies.
+identity needs `create` and `patch` for the kinds that it compares, and `list`
+for Kustomizations and HelmReleases. The transport guard still allows only reads and dry-run applies.
 
 Known gap: when kustomize-controller applies, it also takes over fields that
 `kubectl` and `before-first-apply` own, so it reverts a change made with
@@ -379,7 +431,9 @@ That covers `{}`, `{matchLabels: {}}` and `{matchExpressions: []}`. Other
 selectors require live namespace labels and are skipped offline. The report also
 flags suspended Flux owners and reconcile-disabled workloads. A deleted
 workload under a suspended owner, or one marked reconcile-disabled, gets the same
-warning, because Flux does not prune it and it keeps running. Flux also skips
+warning, because Flux does not prune it and it keeps running. In live mode the
+inventory comparison does not list such a workload as deleted at all, and the
+"Not pruned" list takes its place. Flux also skips
 the prune in two other cases, and a deleted workload then gets a "Not pruned"
 warning that it will keep running after the change merges: the workload has the
 annotation or label `kustomize.toolkit.fluxcd.io/prune: disabled`, or the
@@ -418,14 +472,15 @@ they get their own "Drain safety" note, separate from rollout impact.
   selects no pods, and an empty selector selects every pod in the namespace.
 - A DaemonSet has no replica count offline, so it is not listed.
 - A deleted workload is not listed.
-- Whether a PodDisruptionBudget allows no disruptions (`disruptionsAllowed: 0`)
-  needs live status. Every Drain safety section says so, also when the lookup
-  failed. When the report is offline, the line says the check is skipped in
-  offline mode. When the live check connected to the cluster, the line says the
-  check is not checked yet.
-- If the lookup fails, the note says that PodDisruptionBudgets could not be
-  read, and lists nothing. If no rollout check needed the lookup, the run
-  stays `ok` instead of becoming `partial`.
+- When connected, fluxplan lists live PodDisruptionBudgets in each namespace
+  containing a changed or new HA workload. This requires the `list` verb on
+  `poddisruptionbudgets` in the `policy` API group. The note warns for each
+  budget reporting `status.disruptionsAllowed: 0` and names namespaces where
+  the read failed. Offline and fallback reports mark this check as skipped.
+- If the flate lookup fails, the note says it could not check for missing
+  PodDisruptionBudgets. The live status check runs independently. If no
+  rollout check needed the lookup, the run stays `ok` instead of becoming
+  `partial`.
 - The posted comment lists up to 20 workloads and the full report and
   `changes.json` up to 200, followed by an "and N more" line. When the comment
   has no room for a drain entry, it says how many workloads have no
@@ -475,7 +530,8 @@ first place:
   contains no SOPS or age code and never decrypts anything.
 - **Live mode never reads Secret contents.** The cluster guard blocks every
   request whose path names core Secrets, for every method, including a
-  server-side dry-run apply.
+  server-side dry-run apply. A deleted Secret is known from a Flux inventory,
+  by name only.
 - **flate runs with a scrubbed environment.** fluxplan passes flate only
   `PATH`, `HOME`, the temporary directory, locale and proxy variables, the TLS
   certificate locations and a few config and cache directories. Variables such
