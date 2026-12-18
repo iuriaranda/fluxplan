@@ -5,10 +5,11 @@
     {
       "customType": "regex",
       "managerFilePatterns": [
+        "/^scripts/flate-pin\\.sh$/",
         "/^scripts/live-harness-pins\\.sh$/"
       ],
       "matchStrings": [
-        "# renovate: datasource=(?<datasource>github-releases) depName=(?<depName>\\S+)\\r?\\n[A-Z_]+_VERSION=(?<currentValue>v?\\d+\\.\\d+\\.\\d+)",
+        "# renovate: datasource=(?<datasource>github-releases|go) depName=(?<depName>\\S+)\\r?\\n[A-Z_]+_VERSION=(?<currentValue>v?\\d+\\.\\d+\\.\\d+)",
         "# renovate: datasource=(?<datasource>docker)\\r?\\n[A-Z_]+_IMAGE=(?<depName>[^:\\s]+):(?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})"
       ]
     },
