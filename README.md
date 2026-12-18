@@ -203,8 +203,17 @@ Before rendering, fluxplan requests `GET /version` and lists namespaces with
 live diff for objects that a Kustomization owns. The capacity check lists
 nodes and pods, and lists Jobs when a CronJob changes. It projects CPU and
 memory requests against each eligible node, including temporary rollout surge.
-The report shows final usage and warns if the changed workloads do not fit.
-Offline runs mark capacity as skipped.
+When a pull request adds or grows PersistentVolumeClaims, including StatefulSet
+`volumeClaimTemplates`, it also lists PersistentVolumeClaims, PersistentVolumes,
+StorageClasses and CSIStorageCapacities, which needs `list` on those. A new
+claim fits when an available PersistentVolume matches its class, size, access
+modes, volume mode and selector, or else when its StorageClass has a
+provisioner and any CSIStorageCapacity that the driver reports for the class,
+on a Ready node's topology, holds the request. A class that reports no capacity
+is trusted. A resized claim needs a StorageClass that allows volume expansion.
+A claim that cannot be satisfied makes the verdict `no fit` and the reason names
+the claim. The report shows final usage and warns if the changed workloads do
+not fit. Offline runs mark capacity, including storage, as skipped.
 
 The live diff renders the head with flate, then sends each rendered object to
 the API server as a server-side dry-run apply with `force=true` and diffs the
