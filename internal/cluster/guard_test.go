@@ -18,10 +18,11 @@ func (rt *countingTransport) RoundTrip(_ *http.Request) (*http.Response, error) 
 
 func TestGuard(t *testing.T) {
 	const apply = "application/apply-patch+yaml"
-	tests := []struct {
+	type guardCase struct {
 		name, method, target, contentType, header, value string
 		allowed                                          bool
-	}{
+	}
+	tests := []guardCase{
 		{"get", "GET", "/version", "", "", "", true},
 		{"list", "GET", "/api/v1/namespaces?limit=1", "", "", "", true},
 		{"watch", "GET", "/api/v1/watch/pods", "", "", "", true},
@@ -52,12 +53,31 @@ func TestGuard(t *testing.T) {
 		{"dry-run apply secrets collection", "PATCH", "/api/v1/secrets?dryRun=All", apply, "", "", false},
 		{"dry-run apply escaped secret", "PATCH", "/prefix/api/v1/namespaces/ns/%73ecrets/name?dryRun=All", apply, "", "", false},
 	}
+	for _, tc := range []struct {
+		target  string
+		allowed bool
+	}{
+		{"/api/v1/namespaces/ns/pods/p/proxy", false},
+		{"/api/v1/namespaces/ns/pods/p/proxy/path", false},
+		{"/api/v1/namespaces/ns/services/s/proxy", false},
+		{"/api/v1/namespaces/ns/services/s/proxy/path", false},
+		{"/api/v1/nodes/n/proxy", false},
+		{"/api/v1/nodes/n/proxy/path", false},
+		{"/api/v1/proxy", false},
+		{"/api/v1/proxy/path", false},
+		{"/prefix/api//v1/nodes/n/%70roxy/path", false},
+		{"/api/v1/namespaces/ns/pods/proxy", true},
+		{"/api/v1/namespaces/ns/services/proxy", true},
+		{"/api/v1/nodes/proxy", true},
+	} {
+		tests = append(tests,
+			guardCase{"GET " + tc.target, "GET", tc.target, "", "", "", tc.allowed},
+			guardCase{"PATCH " + tc.target, "PATCH", tc.target + "?dryRun=All", apply, "", "", tc.allowed},
+		)
+	}
 	for _, method := range []string{"POST", "PUT", "DELETE", "HEAD", "OPTIONS", "CONNECT", "TRACE", "get", "patch", "BREW"} {
 		for _, query := range []string{"", "?dryRun=All"} {
-			tests = append(tests, struct {
-				name, method, target, contentType, header, value string
-				allowed                                          bool
-			}{method + query, method, "/pods" + query, apply, "", "", false})
+			tests = append(tests, guardCase{method + query, method, "/pods" + query, apply, "", "", false})
 		}
 	}
 	for _, tt := range tests {
