@@ -10,10 +10,6 @@ on:
 permissions:
   contents: read
 
-env:
-  # renovate: datasource=go depName=github.com/home-operations/flate
-  FLATE_VERSION: v0.8.2
-
 concurrency:
   group: live-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   # A newer push to a pull request replaces its run; a run for main is never cancelled.
@@ -32,6 +28,7 @@ jobs:
           go-version-file: go.mod
       - name: Install flate
         run: |
+          source scripts/flate-pin.sh
           go install "github.com/home-operations/flate/cmd/flate@${FLATE_VERSION}"
           echo "FLATE_BIN=$(go env GOPATH)/bin/flate" >> "$GITHUB_ENV"
       - id: pins

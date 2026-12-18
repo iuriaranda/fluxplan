@@ -550,10 +550,32 @@ Plain values in other manifests, such as ConfigMaps, container arguments and
 environment variables, appear in the report as they are. Keep workflow artifact
 retention short, for example 14 days.
 
+## Signed container image
+
+Each release tag publishes a Linux image for amd64 and arm64. Set `tag` to
+the release you intend to run. With crane, cosign, GitHub CLI and Docker installed,
+verify its signature against the tag-specific
+release workflow identity, then use the verified digest for the run.
+
+```sh
+set -e
+tag=v1.2.3
+image=ghcr.io/iuriaranda/fluxplan
+digest=$(crane digest "$image:$tag")
+cosign verify \
+  --certificate-identity "https://github.com/iuriaranda/fluxplan/.github/workflows/release.yml@refs/tags/$tag" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com "$image@$digest"
+gh attestation verify "oci://$image@$digest" --repo iuriaranda/fluxplan
+docker run --rm "$image@$digest" version
+```
+
+The bundled flate license, AGPL-3.0 notice and matching source link are in
+`/usr/share/licenses/flate/`.
+
 ## flate version
 
-fluxplan runs flate as a separate program. The container image will bundle the
-version pinned by `FLATE_VERSION` in [the CI workflow](.github/workflows/ci.yml).
+fluxplan runs flate as a separate program. The container image bundles the
+version pinned by `FLATE_VERSION` in [scripts/flate-pin.sh](scripts/flate-pin.sh).
 Manual users should use that same version. The [escape canary suite](test/escape)
 verifies file confinement for the pinned release.
 
