@@ -33,7 +33,7 @@ type liveCheck struct {
 	client interface {
 		liveAPI
 		ZeroDisruptionBudgets(context.Context, string) ([]string, error)
-		Capacity(context.Context, bool) (cluster.CapacitySnapshot, error)
+		Capacity(context.Context, cluster.CapacityNeeds) (cluster.CapacitySnapshot, error)
 	}
 	// diffed is set when the live diff is part of the report.
 	diffed bool

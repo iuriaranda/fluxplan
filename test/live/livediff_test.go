@@ -276,6 +276,20 @@ func TestLiveCapacityNoFitIsAWarning(t *testing.T) {
 	require.Equal(t, "ok", report.Status)
 }
 
+func TestLiveCapacityStorageNoFitNamesTheClaim(t *testing.T) {
+	head := headCheckout(t, "base", 1, "registry.k8s.io/pause:3.10")
+	apps := filepath.Join(head, "apps")
+	writeFile(t, filepath.Join(apps, "data.yaml"), "apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: data\n  namespace: fixture\nspec:\n  storageClassName: fluxplan-no-such-class\n  accessModes: [ReadWriteOnce]\n  resources:\n    requests:\n      storage: 1Ti\n")
+	path := filepath.Join(apps, "kustomization.yaml")
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	writeFile(t, path, string(data)+"  - data.yaml\n")
+	report := runFluxplan(t, head)
+	require.Contains(t, report.text, "⚠️ no fit")
+	require.Contains(t, report.text, "PVC fixture/data requests 1Ti")
+	require.Equal(t, "ok", report.Status, report.text)
+}
+
 // dropResources removes files from the head's apps directory and from its
 // kustomization.yaml, as a pull request that deletes them would.
 func dropResources(t *testing.T, root string, names ...string) {

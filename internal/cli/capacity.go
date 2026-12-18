@@ -26,6 +26,8 @@ type capacityReport struct {
 	Final   amounts `json:"requests"`
 	Pool    amounts `json:"allocatable"`
 	Change  amounts `json:"change"`
+	// Storage is set when the changes add or grow PersistentVolumeClaims.
+	Storage *storageReport `json:"storage,omitempty"`
 }
 type amounts struct {
 	CPU    resource.Quantity `json:"cpu"`
@@ -157,7 +159,7 @@ func checkCapacity(r *report) {
 	ctx, cancel := context.WithTimeout(runContext(), liveDiffTimeout)
 	defer cancel()
 	jobs := slices.ContainsFunc(r.Changes, func(row change) bool { return row.Kind == "CronJob" })
-	s, err := api.Capacity(ctx, jobs)
+	s, err := api.Capacity(ctx, cluster.CapacityNeeds{Jobs: jobs, Storage: needsStorage(r.Changes)})
 	if err != nil {
 		r.Capacity = &capacityReport{Reason: err.Error()}
 		var denied *cluster.ListError
@@ -309,8 +311,11 @@ func projectCapacity(s cluster.CapacitySnapshot, rows []change) *capacityReport 
 	}
 	q.report.Change = q.report.Final.scaled(1)
 	q.report.Change.add(before.scaled(-1))
+	if err := q.checkStorage(s, rows); err != nil {
+		return &capacityReport{Reason: "could not read PVC requests"}
+	}
 	q.report.Verdict = "fit"
-	if !q.peak.fits(q.pending) || !q.steady.fits(q.pending) {
+	if !q.peak.fits(q.pending) || !q.steady.fits(q.pending) || (q.report.Storage != nil && len(q.report.Storage.Unsatisfied) > 0) {
 		q.report.Verdict = "no fit"
 	}
 	return &q.report
@@ -522,5 +527,5 @@ func (r report) capacityMarkdown() string {
 		}
 		return q.String()
 	}
-	return fmt.Sprintf("%s**%s**\n\nCPU `%s` · Memory `%s`\n\nFinal requests: CPU %s / %s, memory %s / %s. Change: %s CPU, %s memory.\n", heading, verdict, bar(c.Final.CPU, c.Pool.CPU), bar(c.Final.Memory, c.Pool.Memory), c.Final.CPU.String(), c.Pool.CPU.String(), c.Final.Memory.String(), c.Pool.Memory.String(), signed(c.Change.CPU), signed(c.Change.Memory))
+	return fmt.Sprintf("%s**%s**\n\nCPU `%s` · Memory `%s`\n\nFinal requests: CPU %s / %s, memory %s / %s. Change: %s CPU, %s memory.\n%s", heading, verdict, bar(c.Final.CPU, c.Pool.CPU), bar(c.Final.Memory, c.Pool.Memory), c.Final.CPU.String(), c.Pool.CPU.String(), c.Final.Memory.String(), c.Pool.Memory.String(), signed(c.Change.CPU), signed(c.Change.Memory), c.Storage.markdown())
 }
