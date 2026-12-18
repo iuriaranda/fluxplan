@@ -4,3 +4,5 @@ resources:
   - namespace.yaml
   - settings.yaml
   - deployment.yaml
+  - secret.yaml
+  - obsolete.yaml

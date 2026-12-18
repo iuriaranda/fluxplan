@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -82,29 +83,42 @@ func secretOwner(labels map[string]string) owner {
 }
 
 func listSecrets(binary, path string, restrictEgress bool, env, supply []string) ([]secretIdentity, error) {
-	cmd := flateCommand(binary, env, restrictEgress, supply, "build", "--only-kinds=Secret", "-p", path, "-o", "json")
+	return listFromFlate(binary, path, "Secret", restrictEgress, env, supply, math.MaxInt64,
+		func(message string) error { return &secretListError{message} }, readSecretIdentities)
+}
+
+// listFromFlate runs flate build for the given kinds and decodes its JSON
+// list. fail wraps the reasons that are not the decoder's own. A decoder error
+// is returned as it is. No more than limit bytes are read.
+func listFromFlate[T any](binary, path, kinds string, restrictEgress bool, env, supply []string, limit int64, fail func(string) error, decode func(io.Reader) (T, error)) (T, error) {
+	var zero T
+	cmd := flateCommand(binary, env, restrictEgress, supply, "build", "--only-kinds="+kinds, "-p", path, "-o", "json")
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, &secretListError{"could not start flate"}
+		return zero, fail("could not start flate")
 	}
 	if err := cmd.Start(); err != nil {
-		return nil, &secretListError{"could not start flate"}
+		return zero, fail("could not start flate")
 	}
-	identities, err := readSecretIdentities(stdout)
-	if err != nil {
+	input := &io.LimitedReader{R: stdout, N: limit}
+	value, readErr := decode(input)
+	if input.N == 0 || readErr != nil {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
-		return nil, err
+		if input.N == 0 {
+			return zero, fail("flate output exceeded the live diff limit")
+		}
+		return zero, readErr
 	}
 	_, _ = io.Copy(io.Discard, stdout)
 	if err := cmd.Wait(); err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
-			return nil, &secretListError{fmt.Sprintf("flate exited with status %d", exitErr.ExitCode())}
+			return zero, fail(fmt.Sprintf("flate exited with status %d", exitErr.ExitCode()))
 		}
-		return nil, &secretListError{"could not finish flate"}
+		return zero, fail("could not finish flate")
 	}
-	return identities, nil
+	return value, nil
 }
 
 func renderSecretChanges(binary, path, basePath string, baseErr error, restrictEgress bool, env, supply []string) ([]change, error) {

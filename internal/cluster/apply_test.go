@@ -20,7 +20,7 @@ type recordedRequest struct {
 }
 
 // applyServer serves just enough discovery and object routes for the apply tests.
-func applyServer(t *testing.T, objects http.HandlerFunc) (*cluster.Client, func() []recordedRequest) {
+func applyServer(t *testing.T, objects http.HandlerFunc, discovery ...map[string]string) (*cluster.Client, func() []recordedRequest) {
 	t.Helper()
 	var mu sync.Mutex
 	var requests []recordedRequest
@@ -30,6 +30,12 @@ func applyServer(t *testing.T, objects http.HandlerFunc) (*cluster.Client, func(
 		requests = append(requests, recordedRequest{r.Method, r.URL.Path, r.URL.RawQuery, r.Header.Get("Content-Type"), string(body)})
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
+		for _, extra := range discovery {
+			if body, ok := extra[r.URL.Path]; ok {
+				_, _ = io.WriteString(w, body)
+				return
+			}
+		}
 		switch r.URL.Path {
 		case "/apis/apps/v1":
 			_, _ = io.WriteString(w, `{"kind":"APIResourceList","groupVersion":"apps/v1","resources":[{"name":"deployments","kind":"Deployment","namespaced":true},{"name":"deployments/status","kind":"Deployment","namespaced":true}]}`)

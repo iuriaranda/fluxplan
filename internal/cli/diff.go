@@ -100,6 +100,8 @@ type change struct {
 	Edits       []edit `json:"edits"`
 	manifest    any
 	workload    *workloadPair
+	// identityOnly is a row known by identity alone, as an inventory entry is.
+	identityOnly bool
 }
 
 type report struct {

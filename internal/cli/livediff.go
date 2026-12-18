@@ -38,6 +38,7 @@ var liveDiffTimeout = 5 * time.Minute
 type liveAPI interface {
 	Get(ctx context.Context, obj *unstructured.Unstructured) (*unstructured.Unstructured, error)
 	DryRunApply(ctx context.Context, obj *unstructured.Unstructured, manager string) (*unstructured.Unstructured, error)
+	Inventories(ctx context.Context) ([]cluster.Inventory, error)
 }
 
 var _ liveAPI = (*cluster.Client)(nil)
@@ -57,7 +58,31 @@ type liveDiffReport struct {
 	OmittedPolicy int           `json:"omittedPolicy"`
 	Releases      []liveRelease `json:"releases,omitempty"`
 	NotApplied    int           `json:"notApplied"`
-	Failed        []liveFailure `json:"failed,omitempty"`
+	DeletedRBAC   int           `json:"deletedRbac"`
+	DeletedPolicy int           `json:"deletedPolicy"`
+	Unreadable    int           `json:"inventoryUnreadable"`
+	// DeletionsFromInventories is true when the deletions and Secret rows
+	// come from the Flux inventories. Otherwise DeletionsUnavailable says why
+	// they could not be read.
+	DeletionsFromInventories bool   `json:"deletionsFromInventories"`
+	DeletionsUnavailable     string `json:"deletionsUnavailable,omitempty"`
+	// NoFluxOwner is true when the head renders no Flux owner, so there was
+	// no inventory to compare.
+	NoFluxOwner bool `json:"noFluxOwner,omitempty"`
+	// NoInventory lists the owners that record no inventory, NoInventoryTotal
+	// how many there are. Nothing is known about what they applied.
+	NoInventory      []ownerRef `json:"noInventory,omitempty"`
+	NoInventoryTotal int        `json:"noInventoryTotal,omitempty"`
+	// HeldBack lists the objects that the head no longer renders and that
+	// Flux keeps: a suspended owner, prune off, or an opt-out on the object.
+	HeldBack      []heldBackObject `json:"heldBack,omitempty"`
+	HeldBackTotal int              `json:"heldBackTotal,omitempty"`
+	// OptOutUnchecked counts the deleted objects whose opt-out was not looked up.
+	OptOutUnchecked int           `json:"optOutUnchecked,omitempty"`
+	Failed          []liveFailure `json:"failed,omitempty"`
+	// offlineBase is set when the base comparison supplies deletions that
+	// the inventories do not.
+	offlineBase bool
 	// HelmHooks counts the Helm hook objects that are not compared. helm-controller
 	// does not apply them: Helm creates them per event and usually deletes them.
 	HelmHooks int `json:"helmHooks,omitempty"`
@@ -157,11 +182,9 @@ const (
 // read or sent. A server-side dry run of RBAC objects needs escalate and bind,
 // and the CI identity has neither. Admission policies are what denies live
 // writes, so they are not applied to a cluster either.
-func omitted(apiVersion, kind string) omission {
-	group, _, hasVersion := strings.Cut(apiVersion, "/")
-	if !hasVersion {
-		group = ""
-	}
+func omitted(apiVersion, kind string) omission { return omittedKind(groupOf(apiVersion), kind) }
+
+func omittedKind(group, kind string) omission {
 	switch {
 	case group == "" && kind == "Secret":
 		return omitSecret
@@ -541,6 +564,15 @@ func applyLiveDiff(api liveAPI, binary, path string, restrictEgress bool, env, s
 	if offlineRows {
 		keepOfflineRows(r, rendered)
 	}
+	info.offlineBase = offlineRows
+	if fromInventories, fallback := readDeletions(ctx, api, binary, path, restrictEgress, env, supply, rendered, r, &info); fromInventories && offlineRows {
+		// The inventories are what Flux prunes by, so the base comparison's
+		// deletions are not used, except for an owner that no inventory
+		// describes. Only deletions were kept in the base rows.
+		r.Changes = slices.DeleteFunc(r.Changes, func(row change) bool {
+			return row.Source == sourceBase && !fallback[owner{Kind: row.Owner.Kind, Namespace: row.Owner.Namespace, Name: row.Owner.Name}]
+		})
+	}
 	r.Changes = append(r.Changes, rows...)
 	r.rolloutOnly = append(r.rolloutOnly, rolloutOnly...)
 	sortChanges(r)
@@ -553,6 +585,7 @@ func applyLiveDiff(api liveAPI, binary, path string, restrictEgress bool, env, s
 
 func (info liveDiffReport) markdown() string {
 	var out strings.Builder
+	info.deletionsMarkdown(&out)
 	out.WriteString(approximateWarning(info.Releases))
 	if info.HelmHooks > 0 {
 		fmt.Fprintf(&out, "Helm hooks not compared: %d (helm-controller does not apply them, and Helm usually deletes them after they run).\n\n", info.HelmHooks)
