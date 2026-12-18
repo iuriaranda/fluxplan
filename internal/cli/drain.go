@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -21,8 +23,8 @@ type drainReport struct {
 	// Omitted counts the entries past the full-report limit.
 	Omitted int `json:"omittedMissingPodDisruptionBudget,omitempty"`
 
-	// live is set when the live check connected to the cluster.
-	live bool
+	zeroBudgets      []string
+	failedNamespaces []string
 }
 
 const (
@@ -31,7 +33,6 @@ const (
 )
 
 const drainSkippedOffline = "The check for a PodDisruptionBudget that allows no disruptions (disruptionsAllowed: 0) needs live status and is skipped in offline mode."
-const drainSkippedLive = "The check for a PodDisruptionBudget that allows no disruptions (disruptionsAllowed: 0) is not checked yet."
 
 // labelSelector is the part of a PodDisruptionBudget selector that fluxplan reads.
 type labelSelector struct {
@@ -110,12 +111,14 @@ func (r *report) analyzeDrain(index rolloutIndex, lookupFailed bool) {
 	if len(candidates) == 0 {
 		return
 	}
-	live := r.Live.Status == liveOK
+	drain := &drainReport{Unavailable: lookupFailed, MissingPDB: []drainWorkload{}}
+	r.Drain = drain
+	if r.Live.Status == liveOK {
+		drain.checkLive(r.Live, candidates)
+	}
 	if lookupFailed {
-		r.Drain = &drainReport{Unavailable: true, MissingPDB: []drainWorkload{}, live: live}
 		return
 	}
-	drain := &drainReport{MissingPDB: []drainWorkload{}, live: live}
 	for _, row := range candidates {
 		replicas := integer(field(row.workload.new, "spec", "replicas"))
 		labels := podLabels(row.workload.new)
@@ -137,7 +140,30 @@ func (r *report) analyzeDrain(index rolloutIndex, lookupFailed bool) {
 		drain.Omitted = extra
 		drain.MissingPDB = drain.MissingPDB[:drainFullLimit]
 	}
-	r.Drain = drain
+}
+
+func (d *drainReport) checkLive(live liveCheck, candidates []change) {
+	namespaces := make(map[string]bool)
+	for _, row := range candidates {
+		ns := row.Namespace
+		if ns == "" {
+			ns = "default"
+		}
+		namespaces[ns] = true
+	}
+	ctx, cancel := context.WithTimeout(runContext(), liveProbeTimeout)
+	defer cancel()
+	for _, ns := range slices.Sorted(maps.Keys(namespaces)) {
+		names, err := live.client.ZeroDisruptionBudgets(ctx, ns)
+		if err != nil {
+			d.failedNamespaces = append(d.failedNamespaces, ns)
+			continue
+		}
+		slices.Sort(names)
+		for _, name := range names {
+			d.zeroBudgets = append(d.zeroBudgets, resourceName(ns, name))
+		}
+	}
 }
 
 func renderDrain(r report, limit int) string {
@@ -179,11 +205,35 @@ func renderDrain(r report, limit int) string {
 		}
 		out.WriteByte('\n')
 	}
-	skipped := drainSkippedOffline
-	if drain.live {
-		skipped = drainSkippedLive
+	switch r.Live.Status {
+	case liveOK:
+		if limit == drainFullLimit {
+			// The full report includes every live result.
+			limit = max(len(drain.zeroBudgets), len(drain.failedNamespaces))
+		}
+		for _, name := range drain.zeroBudgets[:min(limit, len(drain.zeroBudgets))] {
+			fmt.Fprintf(&out, "- ⚠️ PodDisruptionBudget %s allows no disruptions (disruptionsAllowed: 0)\n", inlineCode(name))
+		}
+		if extra := len(drain.zeroBudgets) - limit; extra > 0 {
+			fmt.Fprintf(&out, "%d more PodDisruptionBudgets allow no disruptions.\n", extra)
+		}
+		for _, ns := range drain.failedNamespaces[:min(limit, len(drain.failedNamespaces))] {
+			fmt.Fprintf(&out, "⚠️ Could not read live PodDisruptionBudgets in %s.\n", inlineCode(ns))
+		}
+		if extra := len(drain.failedNamespaces) - limit; extra > 0 {
+			fmt.Fprintf(&out, "⚠️ Could not read live PodDisruptionBudgets in %d more namespaces.\n", extra)
+		}
+		if len(drain.zeroBudgets) == 0 && len(drain.failedNamespaces) == 0 {
+			out.WriteString("No live PodDisruptionBudget reported zero allowed disruptions. ")
+		}
+	case liveFallback:
+		out.WriteString("The live check fell back to offline mode. " + drainSkippedOffline + " ")
+	case liveFailed:
+		out.WriteString("The live check failed, so the zero-disruption check was skipped. ")
+	default:
+		out.WriteString(drainSkippedOffline + " ")
 	}
-	out.WriteString(skipped + " Drain safety warnings do not fail the run.\n")
+	out.WriteString("Drain safety warnings do not fail the run.\n")
 	return out.String()
 }
 
@@ -193,7 +243,7 @@ func fitDrain(r report, room int) string {
 	if len(section) <= room || r.Drain == nil {
 		return section
 	}
-	for limit := min(drainCommentLimit, len(r.Drain.MissingPDB)) - 1; limit >= 0; limit-- {
+	for limit := drainCommentLimit - 1; limit >= 0; limit-- {
 		if candidate := renderDrain(r, limit); len(candidate) <= room {
 			return candidate
 		}

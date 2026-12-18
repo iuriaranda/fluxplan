@@ -415,14 +415,15 @@ they get their own "Drain safety" note, separate from rollout impact.
   selects no pods, and an empty selector selects every pod in the namespace.
 - A DaemonSet has no replica count offline, so it is not listed.
 - A deleted workload is not listed.
-- Whether a PodDisruptionBudget allows no disruptions (`disruptionsAllowed: 0`)
-  needs live status. Every Drain safety section says so, also when the lookup
-  failed. When the report is offline, the line says the check is skipped in
-  offline mode. When the live check connected to the cluster, the line says the
-  check is not checked yet.
-- If the lookup fails, the note says that PodDisruptionBudgets could not be
-  read, and lists nothing. If no rollout check needed the lookup, the run
-  stays `ok` instead of becoming `partial`.
+- When connected, fluxplan lists live PodDisruptionBudgets in each namespace
+  containing a changed or new HA workload. This requires the `list` verb on
+  `poddisruptionbudgets` in the `policy` API group. The note warns for each
+  budget reporting `status.disruptionsAllowed: 0` and names namespaces where
+  the read failed. Offline and fallback reports mark this check as skipped.
+- If the flate lookup fails, the note says it could not check for missing
+  PodDisruptionBudgets. The live status check runs independently. If no
+  rollout check needed the lookup, the run stays `ok` instead of becoming
+  `partial`.
 - The posted comment lists up to 20 workloads and the full report and
   `changes.json` up to 200, followed by an "and N more" line. When the comment
   has no room for a drain entry, it says how many workloads have no
