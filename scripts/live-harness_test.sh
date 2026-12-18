@@ -9,14 +9,28 @@ trap 'rm -rf "$tmp"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "ok: $*"; }
 
+# read_pin NAME REGEX prints the version pinned in live-harness.sh, so Renovate bumps stay in one place.
+read_pin() {
+  local line v
+  line=$(grep -E "^$1=" "$script" | head -n 1 || true)
+  [ -n "$line" ] || fail "$1 must be set in $script"
+  v=${line#"$1="}
+  v=${v%\"}
+  v=${v#\"}
+  [[ $v =~ $2 ]] || fail "$1 in $script must match $2, got '$v'"
+  printf '%s' "$v"
+}
+KIND_VERSION=$(read_pin KIND_VERSION '^v[0-9]+\.[0-9]+\.[0-9]+$')
+FLUX_VERSION=$(read_pin FLUX_VERSION '^[0-9]+\.[0-9]+\.[0-9]+$')
+
 canary="synthetic-token-canary-0123456789"
 mkdir -p "$tmp/bin"
 stub() { # name body
   printf '#!/usr/bin/env bash\necho "%s $*" >> "$CALLS"\n%s\n' "$1" "$2" > "$tmp/bin/$1"
   chmod +x "$tmp/bin/$1"
 }
-stub kind 'case "$1" in version) echo "kind ${STUB_KIND_VERSION:-v0.33.0} go1.27.5 linux/amd64";; esac'
-stub flux 'case "$1" in version) echo "flux: v${STUB_FLUX_VERSION:-2.10.1}";; esac'
+stub kind 'case "$1" in version) echo "kind ${STUB_KIND_VERSION:-'"$KIND_VERSION"'} go1.27.5 linux/amd64";; esac'
+stub flux 'case "$1" in version) echo "flux: v${STUB_FLUX_VERSION:-'"$FLUX_VERSION"'}";; esac'
 stub docker 'case "$1" in inspect) echo 172.18.0.9;; esac'
 stub kubectl 'case "$*" in
   *"create token"*) echo "'"$canary"'";;
@@ -40,8 +54,8 @@ run() { # dir args...
 
 # pins prints the tool versions for the CI install steps.
 ARGS=(pins); run "$tmp/pins"
-grep -qx 'kind-version=v0.33.0' "$tmp/pins/out" || { cat "$tmp/pins/out"; fail "pins must print kind-version"; }
-grep -qx 'flux-version=2.10.1' "$tmp/pins/out" || fail "pins must print flux-version"
+grep -qx "kind-version=$KIND_VERSION" "$tmp/pins/out" || { cat "$tmp/pins/out"; fail "pins must print kind-version"; }
+grep -qx "flux-version=$FLUX_VERSION" "$tmp/pins/out" || fail "pins must print flux-version"
 pass "pins prints the kind and Flux versions"
 
 # A full run creates a pinned cluster, seeds the base commit, runs the live tests and tears down.
@@ -95,7 +109,7 @@ grep -q '^kind delete cluster' "$d/calls" || fail "teardown must run after a fai
 pass "a failing test fails the run and still tears down"
 
 # A kind or Flux version other than the pin is refused before any cluster is created.
-for pair in "STUB_KIND_VERSION=v0.30.0 kind" "STUB_FLUX_VERSION=2.9.0 flux"; do
+for pair in "STUB_KIND_VERSION=v0.0.0 kind" "STUB_FLUX_VERSION=0.0.0 flux"; do
   set -- $pair
   ARGS=(up); run "$tmp/pin-$2" "$1"
   d="$tmp/pin-$2"
@@ -175,7 +189,7 @@ d="$tmp/unowned-all"
 pass "all refuses an unowned work directory without running down"
 
 # The same holds for a tool version other than the pin.
-ARGS=(all); run "$tmp/pin-all" STUB_KIND_VERSION=v0.30.0
+ARGS=(all); run "$tmp/pin-all" STUB_KIND_VERSION=v0.0.0
 d="$tmp/pin-all"
 [ "$(cat "$d/code")" != 0 ] || fail "all must refuse a different kind version"
 ! grep -Eq '^(kind (create|delete)|docker rm)' "$d/calls" || { cat "$d/calls"; fail "a refused tool version must not touch the cluster or the registry"; }
