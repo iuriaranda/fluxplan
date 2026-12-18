@@ -220,13 +220,45 @@ func (phase *capacityPhase) release(old []*core.Pod, indices map[string]int) {
 	}
 }
 
+// ordered returns the placements with the most constrained pods first: fewest
+// eligible nodes, then largest request, then name, so the result does not
+// depend on the order of the changes.
+func (phase *capacityPhase) ordered() []placement {
+	eligibleNodes := func(p placement) int {
+		n := 0
+		for _, c := range phase.nodes {
+			if (p.node == "" || c.node.Name == p.node) && eligible(p.pod, c.node) {
+				n++
+			}
+		}
+		return n
+	}
+	out := slices.Clone(phase.placements)
+	slices.SortStableFunc(out, func(a, b placement) int {
+		if c := cmp.Compare(eligibleNodes(a), eligibleNodes(b)); c != 0 {
+			return c
+		}
+		if c := b.request.CPU.Cmp(a.request.CPU); c != 0 {
+			return c
+		}
+		if c := b.request.Memory.Cmp(a.request.Memory); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.pod.Namespace, b.pod.Namespace); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.pod.Name, b.pod.Name)
+	})
+	return out
+}
+
 func (phase *capacityPhase) fits(pending []*core.Pod) bool {
 	for _, pod := range pending {
 		if !phase.released[pod] {
 			place(phase.nodes, placement{pod, podRequests(pod), 1, ""})
 		}
 	}
-	for _, p := range phase.placements {
+	for _, p := range phase.ordered() {
 		if !place(phase.nodes, p) {
 			return false
 		}
@@ -388,6 +420,8 @@ func (q *projection) apply(row change) error {
 				if replacement.request.CPU.IsZero() && replacement.request.Memory.IsZero() {
 					continue
 				}
+			} else if o.Spec.NodeName == "" && sameRequests(req, podRequests(o)) {
+				continue
 			}
 			q.both(replacement)
 		}
@@ -437,6 +471,10 @@ func (q *projection) daemonPlacements(pl placement, old []*core.Pod, targets []s
 			q.peak.placements = append(q.peak.placements, increment)
 		}
 	}
+}
+
+func sameRequests(a, b amounts) bool {
+	return a.CPU.Cmp(b.CPU) == 0 && a.Memory.Cmp(b.Memory) == 0
 }
 
 func increase(a, b amounts) amounts {

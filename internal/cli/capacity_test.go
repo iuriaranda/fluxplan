@@ -10,6 +10,8 @@ import (
 	"github.com/stretchr/testify/require"
 	core "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 )
 
 // CPU and memory inputs and expectations from flux-ci-actions' test_capacity.py at b4c5b68.
@@ -102,4 +104,69 @@ func TestCapacityPlacementAndReport(t *testing.T) {
 			}
 		})
 	}
+}
+
+func capacityNodeNamed(name string, labels map[string]string, cpu string) core.Node {
+	var node core.Node
+	node.Name = name
+	node.Labels = labels
+	node.Status.Allocatable = core.ResourceList{core.ResourceCPU: resource.MustParse(cpu), core.ResourceMemory: resource.MustParse("1Gi")}
+	node.Status.Conditions = []core.NodeCondition{{Type: core.NodeReady, Status: core.ConditionTrue}}
+	return node
+}
+
+func capacityWorkload(kind, name string, replicas int, selector map[string]string, cpu string, annotation string) map[string]any {
+	meta := map[string]any{"name": name, "namespace": "apps"}
+	template := map[string]any{"spec": map[string]any{
+		"nodeSelector": selector,
+		"containers":   []any{map[string]any{"resources": map[string]any{"requests": map[string]string{"cpu": cpu}}}},
+	}}
+	if annotation != "" {
+		template["metadata"] = map[string]any{"annotations": map[string]string{"rev": annotation}}
+	}
+	return map[string]any{"kind": kind, "metadata": meta, "spec": map[string]any{"replicas": replicas, "template": template}}
+}
+
+func TestCapacityPlacementDoesNotDependOnChangeOrder(t *testing.T) {
+	pinned := capacityWorkload("Deployment", "pinned", 1, map[string]string{"z": "1"}, "1", "")
+	unpinned := capacityWorkload("Deployment", "unpinned", 1, nil, "1", "")
+	for _, tc := range []struct {
+		name  string
+		order []map[string]any
+	}{
+		{"unpinned first", []map[string]any{unpinned, pinned}},
+		{"pinned first", []map[string]any{pinned, unpinned}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snapshot := cluster.CapacitySnapshot{Nodes: []core.Node{
+				capacityNodeNamed("a", map[string]string{"z": "1"}, "1"),
+				capacityNodeNamed("b", nil, "1"),
+			}}
+			var rows []change
+			for _, doc := range tc.order {
+				rows = append(rows, change{Kind: "Deployment", APIVersion: "apps/v1", Namespace: "apps", Name: field(doc, "metadata", "name").(string), Action: created, capacityPair: &workloadPair{new: doc}})
+			}
+			require.Equal(t, "fit", projectCapacity(snapshot, rows).Verdict)
+		})
+	}
+}
+
+func TestCapacityPendingPodIsNotCountedTwiceOnRollout(t *testing.T) {
+	var pending core.Pod
+	pending.Name, pending.Namespace = "db-0", "apps"
+	pending.OwnerReferences = []metav1.OwnerReference{{Kind: "StatefulSet", Name: "db", Controller: ptr.To(true)}}
+	pending.Status.Phase = core.PodPending
+	pending.Spec.Containers = []core.Container{{Resources: core.ResourceRequirements{Requests: core.ResourceList{core.ResourceCPU: resource.MustParse("500m")}}}}
+	snapshot := cluster.CapacitySnapshot{
+		Nodes: []core.Node{capacityNodeNamed("only", nil, "700m")},
+		Pods:  []core.Pod{pending},
+	}
+	row := change{
+		Kind: "StatefulSet", APIVersion: "apps/v1", Namespace: "apps", Name: "db", Action: changed,
+		capacityPair: &workloadPair{
+			old: capacityWorkload("StatefulSet", "db", 1, nil, "500m", "1"),
+			new: capacityWorkload("StatefulSet", "db", 1, nil, "500m", "2"),
+		},
+	}
+	require.Equal(t, "fit", projectCapacity(snapshot, []change{row}).Verdict)
 }
