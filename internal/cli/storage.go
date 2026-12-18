@@ -213,7 +213,7 @@ func newStorageState(s cluster.CapacitySnapshot, nodes []*core.Node) *storageSta
 		}
 		pool := &capacityPool{total: c.Capacity, largest: c.MaximumVolumeSize}
 		if pool.total != nil {
-			total := pool.total.DeepCopy()
+			total := *pool.total
 			pool.total = &total
 		}
 		st.pools[c.StorageClassName] = append(st.pools[c.StorageClassName], pool)
