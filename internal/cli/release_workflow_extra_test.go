@@ -3,6 +3,7 @@ package cli_test
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -83,7 +84,7 @@ func TestReleaseChecksTagIsOnMainBeforePublish(t *testing.T) {
 	check, ok := jobs["check-main"]
 	require.True(t, ok, "a check-main job must exist")
 	require.Empty(t, check.needs(), "check-main does not use the build artifact")
-	require.ElementsMatch(t, []string{"build", "check-main"}, jobs["publish"].needs(), "publish must wait for build and the main check")
+	require.ElementsMatch(t, []string{"build", "check-main", "attest"}, jobs["publish"].needs(), "publish must wait for build, the main check, and attestation")
 	require.Equal(t, "read", check.Permissions["contents"])
 	found := false
 	for _, step := range check.Steps {
@@ -116,4 +117,40 @@ func TestReleasePublishChecksOutTheScripts(t *testing.T) {
 		}
 	}
 	t.Fatal("publish runs scripts from the repository, so it must check it out")
+}
+
+func TestReleaseAttestsBuildProvenance(t *testing.T) {
+	jobs := loadReleaseJobs(t)
+	attest, ok := jobs["attest"]
+	require.True(t, ok, "an attest job must exist")
+	require.ElementsMatch(t, []string{"build", "check-main"}, attest.needs(), "attest must wait for build and the main check")
+	require.Equal(t, map[string]any{
+		"id-token":     "write",
+		"attestations": "write",
+		"contents":     "read",
+	}, attest.Permissions, "attest must have exactly id-token: write, attestations: write, and contents: read")
+
+	for name, job := range jobs {
+		if job.Permissions["contents"] == "write" {
+			require.Equal(t, "publish", name, "contents: write must stay on the publish job only")
+		}
+	}
+
+	pinned := regexp.MustCompile(`^actions/attest-build-provenance@[0-9a-f]{40}$`)
+	downloaded := false
+	attested := false
+	for _, step := range attest.Steps {
+		if strings.HasPrefix(step.Uses, "actions/download-artifact@") && step.With["name"] == "release" {
+			downloaded = true
+		}
+		if strings.HasPrefix(step.Uses, "actions/attest-build-provenance@") {
+			attested = true
+			require.True(t, pinned.MatchString(step.Uses), "attestation step must pin actions/attest-build-provenance to a 40-char commit SHA: %s", step.Uses)
+			subjectPath, _ := step.With["subject-path"].(string)
+			require.Contains(t, subjectPath, "fluxplan_*.tar.gz", "attestation must cover the release archives")
+			require.Contains(t, subjectPath, "checksums.txt", "attestation must cover checksums.txt")
+		}
+	}
+	require.True(t, downloaded, "attest must download the release artifact")
+	require.True(t, attested, "attest must run actions/attest-build-provenance")
 }
