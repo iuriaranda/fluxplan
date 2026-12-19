@@ -142,7 +142,7 @@ fi
 ;;
 build)
 # The rollout lookup is also a -p build, so it is matched before validation.
-if [ "$4" = --only-kinds=PersistentVolumeClaim,Kustomization,HelmRelease,PodDisruptionBudget ]; then
+if [ "$4" = --only-kinds=PersistentVolumeClaim,Kustomization,HelmRelease,PodDisruptionBudget ] || [ "$4" = --only-kinds=PersistentVolumeClaim,Kustomization,HelmRelease,PodDisruptionBudget,Deployment,StatefulSet ]; then
 %[14]s
 fi
 if [ "$2" = -p ]; then
