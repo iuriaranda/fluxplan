@@ -20,6 +20,10 @@ type rolloutResource struct {
 		Labels, Annotations map[string]string
 	}
 	Spec struct {
+		Replicas int
+		Template struct {
+			Metadata struct{ Labels map[string]string }
+		}
 		Suspend     bool
 		Prune       *bool
 		AccessModes []string
@@ -36,9 +40,13 @@ func checkRollout(binary, path string, restrictEgress bool, env, supply []string
 	rolloutNeeded := slices.ContainsFunc(r.Changes, func(row change) bool {
 		return row.workload != nil && (row.Action != changed || hasRolloutTemplateChange(row))
 	}) || slices.ContainsFunc(r.rolloutOnly, hasRolloutTemplateChange)
-	if rolloutNeeded || len(drainCandidates(r)) > 0 {
+	kinds := rolloutKinds
+	if len(r.pdbLosses) > 0 {
+		kinds += ",Deployment,StatefulSet"
+	}
+	if len(r.pdbLosses) > 0 || rolloutNeeded || len(drainCandidates(r)) > 0 {
 		var err error
-		index, err = listRolloutResources(binary, path, restrictEgress, env, supply)
+		index, err = listRolloutResources(binary, path, restrictEgress, env, supply, kinds)
 		if err != nil {
 			lookupFailed = true
 			// A lookup that only the drain note needed does not make the rollout partial.
@@ -54,8 +62,8 @@ func checkRollout(binary, path string, restrictEgress bool, env, supply []string
 	r.analyzeDrain(index, lookupFailed)
 }
 
-func listRolloutResources(binary, path string, restrictEgress bool, env, supply []string) (rolloutIndex, error) {
-	cmd := flateCommand(binary, env, restrictEgress, supply, "build", "-p", path, rolloutKinds, "-o", "json")
+func listRolloutResources(binary, path string, restrictEgress bool, env, supply []string, kinds string) (rolloutIndex, error) {
+	cmd := flateCommand(binary, env, restrictEgress, supply, "build", "-p", path, kinds, "-o", "json")
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, errors.New("could not start flate")
@@ -102,7 +110,7 @@ func readRolloutResources(input io.Reader) (rolloutIndex, error) {
 			return nil, err
 		}
 		switch resource.Kind {
-		case "PersistentVolumeClaim", "Kustomization", "HelmRelease", "PodDisruptionBudget":
+		case "PersistentVolumeClaim", "Kustomization", "HelmRelease", "PodDisruptionBudget", "Deployment", "StatefulSet":
 			index[rolloutKey{resource.Kind, resource.Metadata.Namespace, resource.Metadata.Name}] = resource
 		}
 	}

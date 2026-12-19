@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 )
@@ -128,6 +129,7 @@ type report struct {
 
 	// Rows filtered from the displayed diff can still have rollout findings.
 	rolloutOnly []change
+	pdbLosses   []pdbLoss
 
 	// liveSectionWritten records that renderReport already wrote the
 	// "Live checks" section, so a failed-render report can add it once.
@@ -169,6 +171,16 @@ func readDiff(raw []byte, r *report) error {
 			}
 			if row.Owner.Kind == "" {
 				row.Owner.Kind = "Kustomization"
+			}
+			if item.Kind == "PodDisruptionBudget" {
+				old := field(item.Old, "spec", "selector")
+				if old != nil && (item.Status == "removed" || !reflect.DeepEqual(old, field(item.New, "spec", "selector"))) {
+					data, err := json.Marshal(old)
+					var selector labelSelector
+					if err == nil && json.Unmarshal(data, &selector) == nil {
+						r.pdbLosses = append(r.pdbLosses, pdbLoss{item.Namespace, selector, item.Status == "removed"})
+					}
+				}
 			}
 			if isWorkload(row) {
 				row.workload = &workloadPair{cloneObject(item.Old), cloneObject(item.New)}

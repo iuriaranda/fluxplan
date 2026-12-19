@@ -52,7 +52,7 @@ func randomBudgetReport(rng *rand.Rand) report {
 		d := &drainReport{MissingPDB: []drainWorkload{}}
 		n := rng.Intn(300)
 		for i := 0; i < min(n, drainFullLimit); i++ {
-			d.MissingPDB = append(d.MissingPDB, drainWorkload{"Deployment", "apps", fmt.Sprintf("d-%d-%s", i, word()), 2})
+			d.MissingPDB = append(d.MissingPDB, drainWorkload{"Deployment", "apps", fmt.Sprintf("d-%d-%s", i, word()), 2, ""})
 		}
 		d.Omitted = n - len(d.MissingPDB)
 		r.Drain = d

@@ -11,7 +11,7 @@ import (
 func drainFixtureReport(live string, count int) report {
 	drain := &drainReport{MissingPDB: []drainWorkload{}}
 	for i := 0; i < count; i++ {
-		drain.MissingPDB = append(drain.MissingPDB, drainWorkload{"Deployment", "apps", "app-" + string(rune('a'+i%26)) + strings.Repeat("x", i/26), 2})
+		drain.MissingPDB = append(drain.MissingPDB, drainWorkload{"Deployment", "apps", "app-" + string(rune('a'+i%26)) + strings.Repeat("x", i/26), 2, ""})
 	}
 	return report{Status: "ok", Live: liveCheck{Status: live}, Drain: drain, Changes: []change{}}
 }
