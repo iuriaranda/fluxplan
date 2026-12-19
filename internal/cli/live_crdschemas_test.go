@@ -199,11 +199,12 @@ func TestLiveStaleClusterCRDRejectsWhenNothingOverridesIt(t *testing.T) {
 	require.Contains(t, comment, "Kustomization `flux-system/apps`: `/spec/interval`")
 }
 
-func TestLiveKeepsExplicitSchemaLocationsNextToTheCluster(t *testing.T) {
+func TestLiveFallsBackToConfiguredCatalogWhenOpenAPIFails(t *testing.T) {
 	cluster := newCRDCluster(t, 200, crdJSON(t, "cert-manager-certificates.yaml"))
 	code, comment, stderr, _, _ := runLiveSchemas(t, cluster, brokenCertificate+"---\n"+invalidConfigMap, []string{"--schema-location", schemaMirror}, nil)
 	require.Equal(t, 1, code, stderr)
 	require.Contains(t, comment, "2 resources checked, 2 invalid, 0 skipped")
+	require.Contains(t, comment, "Cluster OpenAPI schemas could not be read: the server answered HTTP 404. Using the fallback schema catalog.")
 	require.Contains(t, comment, "`/spec/duration`")
 	require.Contains(t, comment, "`/data/password`")
 }

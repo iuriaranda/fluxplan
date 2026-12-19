@@ -121,13 +121,16 @@ that has `properties` gets `additionalProperties: false`, unless it sets
 `additionalProperties` or `x-kubernetes-preserve-unknown-fields: true`. The
 root and `metadata` stay open.
 
-The cluster's schemas come first. Without `--schema-location`, the pinned
-`yannh/kubernetes-json-schema` catalog still covers the built-in kinds. With
-`--schema-location`, your locations follow the cluster's schemas. A CRD version
-that cannot be converted is counted in the report and in
-`validation.clusterSchemas.unconvertible` in `changes.json`, with its CRD name,
-version and a fixed reason (at most 50 are listed). Its kind then falls to the
-next location, or is skipped as "no schema".
+In live mode, fluxplan reads the cluster's `/openapi/v3` discovery index and
+loads each group/version document as needed. Built-in kinds use the schema
+advertised for their group, version and kind. Healthy cluster schema reads
+need no catalog requests. If OpenAPI cannot be read, the validation report
+gives the reason (`validation.openAPIUnavailable` in `changes.json`) and
+uses the pinned Kubernetes catalog, or your configured schema locations.
+
+A CRD version that cannot be converted is skipped as "no schema" and counted
+in `validation.clusterSchemas.unconvertible`, with its CRD name, version and
+a fixed reason (at most 50 are listed).
 
 The CRDs that the head renders override the cluster's CRDs for the same group
 and kind, and `validation.clusterSchemas.fromRender` counts their versions. So

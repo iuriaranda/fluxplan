@@ -259,6 +259,7 @@ func blockedIP(ip net.IP) bool {
 
 // schemaFetcher downloads schemas through one restricted HTTPS client.
 type schemaFetcher struct {
+	openAPI *openAPIValidation
 	client  *http.Client
 	sources []*schemaSource
 	cache   string

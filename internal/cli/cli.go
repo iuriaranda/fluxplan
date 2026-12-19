@@ -205,6 +205,7 @@ func checkRender(binary, path string, restrictEgress bool, env []string, stderr 
 		}
 	}
 	if result.Live.crds != nil {
+		validation.openAPI = result.Live.openAPI
 		validation.clusterSchemas = clusterSchemaLoader(result.Live.crds, renderCRDs(binary, path, restrictEgress, env, supply.files))
 	}
 	checked, diagnostics, err := runValidationBuild(binary, path, restrictEgress, env, supply.files, validation)
