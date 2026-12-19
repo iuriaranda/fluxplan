@@ -27,6 +27,14 @@ tar -xzf fluxplan_v1.2.3_linux_amd64.tar.gz
 
 On macOS use `shasum -a 256 -c checksums.txt --ignore-missing` instead of `sha256sum`. Replace the version and platform in the file name with yours.
 
+Release archives and `checksums.txt` also carry GitHub build provenance attestations. With the [GitHub CLI](https://cli.github.com/), verify that the downloaded archive was built by `.github/workflows/release.yml`:
+
+```sh
+gh attestation verify fluxplan_v1.2.3_linux_amd64.tar.gz \
+  --repo iuriaranda/fluxplan \
+  --signer-workflow iuriaranda/fluxplan/.github/workflows/release.yml
+```
+
 The release archives contain fluxplan only. Install `flate` yourself and put it on your PATH, or point `--flate` at it. `fluxplan version` prints the release tag, such as `v1.2.3`, or `dev` for a build from source.
 
 Flags override environment variables, which override defaults.
