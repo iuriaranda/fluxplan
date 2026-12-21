@@ -84,7 +84,8 @@ func TestReleaseChecksTagIsOnMainBeforePublish(t *testing.T) {
 	check, ok := jobs["check-main"]
 	require.True(t, ok, "a check-main job must exist")
 	require.Empty(t, check.needs(), "check-main does not use the build artifact")
-	require.ElementsMatch(t, []string{"build", "check-main", "attest"}, jobs["publish"].needs(), "publish must wait for build, the main check, and attestation")
+	require.ElementsMatch(t, []string{"build", "check-main", "flate-escape"}, jobs["publish-image"].needs())
+	require.ElementsMatch(t, []string{"build", "check-main", "publish-image", "attest"}, jobs["publish"].needs(), "publish must wait for build, the main check, image publishing, and attestation")
 	require.Equal(t, "read", check.Permissions["contents"])
 	found := false
 	for _, step := range check.Steps {
