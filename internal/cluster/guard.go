@@ -19,7 +19,7 @@ func Guard(rt http.RoundTripper) http.RoundTripper { return guarded{rt} }
 type guarded struct{ inner http.RoundTripper }
 
 func (g guarded) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.URL == nil || req.URL.Opaque != "" || hasUnsafeHeaders(req.Header) || ambiguousPath(req.URL) || readsSecret(req.URL.Path) {
+	if req.URL == nil || req.URL.Opaque != "" || hasUnsafeHeaders(req.Header) || ambiguousPath(req.URL) || blockedResourcePath(req.URL.Path) {
 		return reject(req)
 	}
 	switch req.Method {
@@ -86,7 +86,7 @@ func ambiguousPath(u *url.URL) bool {
 	return strings.Contains(strings.ToUpper(u.EscapedPath()), "%2F")
 }
 
-func readsSecret(requestPath string) bool {
+func blockedResourcePath(requestPath string) bool {
 	// Check the decoded, normalized path, including servers behind a URL prefix.
 	segments := strings.Split(path.Clean(requestPath), "/")
 	for i := 0; i+2 < len(segments); i++ {
@@ -94,11 +94,21 @@ func readsSecret(requestPath string) bool {
 			continue
 		}
 		resource := segments[i+2:]
+		// Proxy endpoints forward requests to a backend that may ignore dryRun.
+		if resource[0] == "proxy" {
+			return true
+		}
 		if resource[0] == "watch" {
 			resource = resource[1:]
 		}
 		if len(resource) >= 3 && resource[0] == "namespaces" {
 			resource = resource[2:]
+		}
+		if len(resource) >= 3 && resource[2] == "proxy" {
+			switch resource[0] {
+			case "pods", "services", "nodes":
+				return true
+			}
 		}
 		if len(resource) > 0 && resource[0] == "secrets" {
 			return true
