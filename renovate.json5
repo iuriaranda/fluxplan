@@ -5,6 +5,15 @@
     {
       "customType": "regex",
       "managerFilePatterns": [
+        "/^action\\.yml$/"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>docker) currentValue=(?<currentValue>v[^\\s]+)\\s+image: docker://(?<depName>ghcr\\.io/iuriaranda/fluxplan)@(?<currentDigest>sha256:[a-f0-9]{64})"
+      ]
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
         "/^scripts/flate-pin\\.sh$/",
         "/^scripts/live-harness-pins\\.sh$/"
       ],

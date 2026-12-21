@@ -1,0 +1,8 @@
+self-hosted-runner:
+  # Hosted runner names introduced after the actionlint label list.
+  labels: [ubuntu-26.04, ubuntu-26.04-arm]
+paths:
+  .github/workflows/ci.yml:
+    ignore:
+      # This absolute entrypoint exists inside the digest-pinned image.
+      - 'file "/bin/sh" does not exist in .* specified at "entrypoint"'

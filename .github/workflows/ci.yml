@@ -48,3 +48,63 @@ jobs:
       - env:
           RESULT: ${{ needs.container.result }}
         run: test "$RESULT" = success
+
+  action-digest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash scripts/check-action-digest_test.sh
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - run: python3 scripts/check-action-digest.py
+
+  action-fixture:
+    needs: action-digest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare fixture checkout
+        run: |
+          cp -R test/live/testdata/fixture/base fixture
+          sed -n '/^---$/,$p' test/live/testdata/sync.yaml > fixture/apps.yaml
+          printf 'resources:\n  - apps.yaml\n' > fixture/kustomization.yaml
+          git -C fixture init -q
+      - uses: ./
+        id: plan
+        with:
+          path: fixture
+          output-dir: plan
+          schema-location: /github/workspace/internal/cli/testdata/schemas
+          mode: offline
+      - name: Check report files and statuses
+        env:
+          COMMENT: ${{ steps.plan.outputs.comment-path }}
+          REPORT: ${{ steps.plan.outputs.report-path }}
+          JSON: ${{ steps.plan.outputs.json-path }}
+          STATUS: ${{ steps.plan.outputs.status }}
+          LIVE: ${{ steps.plan.outputs.live-status }}
+          REASON: ${{ steps.plan.outputs.live-status-reason }}
+        run: |
+          test "$COMMENT" = plan/comment.md
+          test -s "$COMMENT"
+          test "$REPORT" = plan/report-full.md
+          test -s "$REPORT"
+          test "$JSON" = plan/changes.json
+          test "$STATUS" = ok
+          test "$LIVE" = offline
+          test "$REASON" = 'offline mode selected'
+          jq -e --arg s "$STATUS" --arg l "$LIVE" --arg r "$REASON" \
+            '.status == $s and .live == {status: $l, reason: $r}' "$JSON"
+      - run: touch workspace-kubeconfig
+      - uses: ./
+        id: unsafe
+        continue-on-error: true
+        with:
+          path: fixture
+          kubeconfig: workspace-kubeconfig
+          mode: offline
+      - if: steps.unsafe.outcome != 'failure'
+        run: exit 1

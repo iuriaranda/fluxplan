@@ -1,0 +1,114 @@
+name: Fluxplan
+description: Render and check a Flux GitOps repository
+inputs:
+  path:
+    description: Directory to render
+    default: "."
+  base:
+    description: Git revision for the rendered diff
+    default: ""
+  mode:
+    description: Cluster access mode (auto, offline, or live)
+    default: "auto"
+  kubeconfig:
+    description: Path to a kubeconfig mounted outside the workspace
+    default: ""
+  rbac-hint:
+    description: Advice to display when cluster access is denied
+    default: ""
+  max-comment-bytes:
+    description: Maximum comment size in UTF-8 bytes
+    default: "60000"
+  report-url:
+    description: URL of the full report artifact
+    default: ""
+  full:
+    description: Print the full Markdown report
+    default: "false"
+  output:
+    description: Standard output format (markdown or json)
+    default: "markdown"
+  output-dir:
+    description: Directory for report files
+    default: "."
+  flate:
+    description: Path to the flate executable
+    default: "flate"
+  kubernetes-version:
+    description: Kubernetes schema version
+    default: "1.35.0"
+  schema-location:
+    description: Schema locations, one per line
+    default: ""
+  restrict-egress:
+    description: Restrict flate network egress
+    default: "true"
+outputs:
+  comment-path:
+    description: Path to comment.md
+  report-path:
+    description: Path to report-full.md
+  json-path:
+    description: Path to changes.json
+  status:
+    description: Overall report status
+  live-status:
+    description: Live check status
+  live-status-reason:
+    description: Reason for the live check status
+runs:
+  using: docker
+  # renovate: datasource=docker currentValue=v0.1.0
+  image: docker://ghcr.io/iuriaranda/fluxplan@sha256:9e3c9271187bc3d668b4936249ed74192483b7b69239975401c55104919ae63e
+  env:
+    FLUXPLAN_PATH: ${{ inputs.path }}
+    FLUXPLAN_BASE: ${{ inputs.base }}
+    FLUXPLAN_MODE: ${{ inputs.mode }}
+    FLUXPLAN_KUBECONFIG: ${{ inputs.kubeconfig }}
+    FLUXPLAN_RBAC_HINT: ${{ inputs.rbac-hint }}
+    FLUXPLAN_MAX_COMMENT_BYTES: ${{ inputs.max-comment-bytes }}
+    FLUXPLAN_REPORT_URL: ${{ inputs.report-url }}
+    FLUXPLAN_FULL: ${{ inputs.full }}
+    FLUXPLAN_OUTPUT: ${{ inputs.output }}
+    FLUXPLAN_OUTPUT_DIR: ${{ inputs.output-dir }}
+    FLUXPLAN_FLATE: ${{ inputs.flate }}
+    FLUXPLAN_KUBERNETES_VERSION: ${{ inputs.kubernetes-version }}
+    FLUXPLAN_SCHEMA_LOCATIONS: ${{ inputs.schema-location }}
+    FLUXPLAN_RESTRICT_EGRESS: ${{ inputs.restrict-egress }}
+  entrypoint: /bin/sh
+  args:
+    - -ec
+    - |
+      config=${FLUXPLAN_KUBECONFIG:-${KUBECONFIG%%:*}}
+      if [ -z "$config" ] && [ -f "$HOME/.kube/config" ]; then
+        config=$HOME/.kube/config
+      fi
+      if [ -n "$config" ]; then
+        config=$(realpath "$config")
+        workspace=$(realpath "$GITHUB_WORKSPACE")
+        case "$config" in
+          "$workspace"|"$workspace"/*)
+            echo "fluxplan: the kubeconfig must be outside the workspace" >&2
+            exit 2 ;;
+        esac
+      fi
+      dir=${FLUXPLAN_OUTPUT_DIR%/}
+      dir=${dir:-/}
+      if [ "$(printf %s "$dir" | tr -d '\r\n')" != "$dir" ]; then
+        echo "fluxplan: output-dir must be a single line" >&2
+        exit 2
+      fi
+      rc=0
+      fluxplan || rc=$?
+      # The CLI writes reports for success and reportable failures (exit 1).
+      [ "$rc" -le 1 ] || exit "$rc"
+      # v0.1.0 marshals status as the first field in the compact JSON report.
+      status=$(head -c 32 "$dir/changes.json" | sed -n 's/^{"status":"\(ok\|partial\|failed\)".*/\1/p')
+      [ -n "$status" ] || { echo "fluxplan: missing report status" >&2; exit 2; }
+      case "$dir" in
+        "$GITHUB_WORKSPACE") dir=. ;;
+        "$GITHUB_WORKSPACE"/*) dir=${dir#"$GITHUB_WORKSPACE"/} ;;
+      esac
+      printf 'comment-path=%s/comment.md\nreport-path=%s/report-full.md\njson-path=%s/changes.json\nstatus=%s\n' \
+        "$dir" "$dir" "$dir" "$status" >> "$GITHUB_OUTPUT"
+      exit "$rc"
