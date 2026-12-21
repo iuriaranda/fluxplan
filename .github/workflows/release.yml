@@ -83,8 +83,9 @@ jobs:
             docker push "$ref"
             refs+=("$(docker inspect --format '{{index .RepoDigests 0}}' "$ref")")
           done
-          docker manifest create "$IMAGE:$GITHUB_REF_NAME" "${refs[@]}"
-          digest=$(docker manifest push "$IMAGE:$GITHUB_REF_NAME" | tail -n 1)
+          metadata="$RUNNER_TEMP/index-metadata.json"
+          docker buildx imagetools create --metadata-file "$metadata" --tag "$IMAGE:$GITHUB_REF_NAME" "${refs[@]}"
+          digest=$(jq -er '."containerimage.descriptor".digest' "$metadata")
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
       - name: Sign and verify the image index

@@ -18,6 +18,7 @@ type releaseJob struct {
 }
 
 type releaseStepBody struct {
+	ID   string         `yaml:"id"`
 	Name string         `yaml:"name"`
 	Uses string         `yaml:"uses"`
 	Run  string         `yaml:"run"`
@@ -64,6 +65,21 @@ func TestReleasePublishStepNamesTheRepository(t *testing.T) {
 	step := publishStep(t, "scripts/release-publish.sh")
 	repo, _ := step.Env["GH_REPO"].(string)
 	require.Equal(t, "${{ github.repository }}", repo, "the publish step must set GH_REPO for gh")
+}
+
+func TestReleasePublishesImageIndex(t *testing.T) {
+	for _, step := range loadReleaseJobs(t)["publish-image"].Steps {
+		if step.ID != "publish" {
+			continue
+		}
+		require.NotContains(t, step.Run, "docker manifest create")
+		require.Contains(t, step.Run, `docker buildx imagetools create --metadata-file "$metadata" --tag "$IMAGE:$GITHUB_REF_NAME" "${refs[@]}"`)
+		require.Contains(t, step.Run, `digest=$(jq -er '."containerimage.descriptor".digest' "$metadata")`)
+		require.Contains(t, step.Run, `[[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]`)
+		require.Contains(t, step.Run, `echo "digest=$digest" >> "$GITHUB_OUTPUT"`)
+		return
+	}
+	t.Fatal("publish-image job is missing the publish step")
 }
 
 func TestReleaseSetupGoDisablesCache(t *testing.T) {
