@@ -81,7 +81,9 @@ jobs:
             ref="$IMAGE:build-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$arch"
             docker tag fluxplan:tested "$ref"
             docker push "$ref"
-            refs+=("$(docker inspect --format '{{index .RepoDigests 0}}' "$ref")")
+            pushed_ref=$(docker inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$ref" | grep -m1 "^${IMAGE}@sha256:")
+            [[ "$pushed_ref" =~ ^${IMAGE}@sha256:[0-9a-f]{64}$ ]]
+            refs+=("$pushed_ref")
           done
           metadata="$RUNNER_TEMP/index-metadata.json"
           docker buildx imagetools create --metadata-file "$metadata" --tag "$IMAGE:$GITHUB_REF_NAME" "${refs[@]}"
