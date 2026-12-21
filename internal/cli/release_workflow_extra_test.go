@@ -73,6 +73,10 @@ func TestReleasePublishesImageIndex(t *testing.T) {
 			continue
 		}
 		require.NotContains(t, step.Run, "docker manifest create")
+		require.NotContains(t, step.Run, "index .RepoDigests 0")
+		require.Contains(t, step.Run, `pushed_ref=$(docker inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$ref" | grep -m1 "^${IMAGE}@sha256:")`)
+		require.Contains(t, step.Run, `[[ "$pushed_ref" =~ ^${IMAGE}@sha256:[0-9a-f]{64}$ ]]`)
+		require.Contains(t, step.Run, `refs+=("$pushed_ref")`)
 		require.Contains(t, step.Run, `docker buildx imagetools create --metadata-file "$metadata" --tag "$IMAGE:$GITHUB_REF_NAME" "${refs[@]}"`)
 		require.Contains(t, step.Run, `digest=$(jq -er '."containerimage.descriptor".digest' "$metadata")`)
 		require.Contains(t, step.Run, `[[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]`)
