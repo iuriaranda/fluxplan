@@ -16,7 +16,7 @@ import (
 func TestActionInputsMatchFlags(t *testing.T) {
 	var help bytes.Buffer
 	cli.Run([]string{"-help"}, nil, io.Discard, &help)
-	flags := regexp.MustCompile("(?m)^  -([a-z-]+)\\b").FindAllStringSubmatch(help.String(), -1)
+	flags := regexp.MustCompile(`(?m)^  -([a-z-]+)\b`).FindAllStringSubmatch(help.String(), -1)
 	require.NotEmpty(t, flags)
 
 	var action struct {
