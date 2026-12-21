@@ -14,6 +14,13 @@ type drainWorkload struct {
 	Namespace string `json:"namespace"`
 	Name      string `json:"name"`
 	Replicas  int    `json:"replicas"`
+	Reason    string `json:"reason,omitempty"`
+}
+
+type pdbLoss struct {
+	namespace string
+	selector  labelSelector
+	removed   bool
 }
 
 type drainReport struct {
@@ -108,10 +115,22 @@ func (selector *labelSelector) matches(labels map[string]string) bool {
 
 func (r *report) analyzeDrain(index rolloutIndex, lookupFailed bool) {
 	candidates := drainCandidates(r)
-	if len(candidates) == 0 {
+	if len(candidates) == 0 && len(r.pdbLosses) == 0 {
 		return
 	}
 	drain := &drainReport{Unavailable: lookupFailed, MissingPDB: []drainWorkload{}}
+	selectors := make(map[string][]*labelSelector)
+	for key, resource := range index {
+		if key.kind == "PodDisruptionBudget" {
+			selectors[key.namespace] = append(selectors[key.namespace], resource.Spec.Selector)
+		}
+	}
+	if !lookupFailed && len(r.pdbLosses) > 0 {
+		drain.MissingPDB = r.uncoveredAfterPDBChange(index, selectors)
+		if len(candidates) == 0 && len(drain.MissingPDB) == 0 {
+			return
+		}
+	}
 	r.Drain = drain
 	if r.Live.Status == liveOK {
 		drain.checkLive(r.Live, candidates)
@@ -122,15 +141,8 @@ func (r *report) analyzeDrain(index rolloutIndex, lookupFailed bool) {
 	for _, row := range candidates {
 		replicas := integer(field(row.workload.new, "spec", "replicas"))
 		labels := podLabels(row.workload.new)
-		covered := false
-		for key, resource := range index {
-			if key.kind == "PodDisruptionBudget" && key.namespace == row.Namespace && resource.Spec.Selector.matches(labels) {
-				covered = true
-				break
-			}
-		}
-		if !covered {
-			drain.MissingPDB = append(drain.MissingPDB, drainWorkload{row.Kind, row.Namespace, row.Name, *replicas})
+		if !coveredByPDB(selectors[row.Namespace], labels) {
+			drain.MissingPDB = append(drain.MissingPDB, drainWorkload{row.Kind, row.Namespace, row.Name, *replicas, ""})
 		}
 	}
 	slices.SortFunc(drain.MissingPDB, func(a, b drainWorkload) int {
@@ -142,15 +154,55 @@ func (r *report) analyzeDrain(index rolloutIndex, lookupFailed bool) {
 	}
 }
 
+func (r *report) uncoveredAfterPDBChange(index rolloutIndex, selectors map[string][]*labelSelector) []drainWorkload {
+	changedWorkloads := map[rolloutKey]bool{}
+	for _, row := range r.Changes {
+		if row.workload != nil {
+			changedWorkloads[rolloutKey{row.Kind, row.Namespace, row.Name}] = true
+		}
+	}
+	missing := []drainWorkload{}
+	for key, workload := range index {
+		if (key.kind != "Deployment" && key.kind != "StatefulSet") || workload.Spec.Replicas <= 1 || changedWorkloads[key] {
+			continue
+		}
+		labels := workload.Spec.Template.Metadata.Labels
+		for _, pdb := range r.pdbLosses {
+			if pdb.namespace != key.namespace || !pdb.selector.matches(labels) {
+				continue
+			}
+			if !coveredByPDB(selectors[key.namespace], labels) {
+				reason := "PDB selector changed"
+				if pdb.removed {
+					reason = "PDB removed"
+				}
+				missing = append(missing, drainWorkload{key.kind, key.namespace, key.name, workload.Spec.Replicas, reason})
+			}
+			break
+		}
+	}
+	return missing
+}
+
+func coveredByPDB(selectors []*labelSelector, labels map[string]string) bool {
+	return slices.ContainsFunc(selectors, func(selector *labelSelector) bool {
+		return selector.matches(labels)
+	})
+}
+
 func (d *drainReport) checkLive(live liveCheck, candidates []change) {
 	namespaces := make(map[string]bool)
 	for _, row := range candidates {
-		ns := row.Namespace
-		if ns == "" {
-			ns = "default"
-		}
-		namespaces[ns] = true
+		namespaces[row.Namespace] = true
 	}
+	for _, w := range d.MissingPDB {
+		namespaces[w.Namespace] = true
+	}
+	if namespaces[""] {
+		delete(namespaces, "")
+		namespaces["default"] = true
+	}
+
 	ctx, cancel := context.WithTimeout(runContext(), liveProbeTimeout)
 	defer cancel()
 	for _, ns := range slices.Sorted(maps.Keys(namespaces)) {
@@ -178,7 +230,11 @@ func renderDrain(r report, limit int) string {
 	} else {
 		shown := drain.MissingPDB[:min(limit, len(drain.MissingPDB))]
 		for _, w := range shown {
-			fmt.Fprintf(&out, "- ⚠️ %s %s has %d replicas and no PodDisruptionBudget\n", plain(w.Kind), inlineCode(resourceName(w.Namespace, w.Name)), w.Replicas)
+			fmt.Fprintf(&out, "- ⚠️ %s %s has %d replicas and no PodDisruptionBudget", plain(w.Kind), inlineCode(resourceName(w.Namespace, w.Name)), w.Replicas)
+			if w.Reason != "" {
+				fmt.Fprintf(&out, " (%s)", w.Reason)
+			}
+			out.WriteByte('\n')
 		}
 		if len(drain.MissingPDB) == 0 {
 			out.WriteString("Every changed or new workload with more than one replica has a PodDisruptionBudget.\n")

@@ -114,3 +114,51 @@ func TestDrainSafetyIsInChangesJSON(t *testing.T) {
 	_, dir := runRollout(t, diff, flateResult{stdout: "[]"})
 	require.Contains(t, readFile(t, filepath.Join(dir, "changes.json")), `"drainSafety":{"missingPodDisruptionBudget":[{"kind":"Deployment","namespace":"apps","name":"api","replicas":3}]}`)
 }
+
+func TestDrainSafetyUnchangedWorkloadPDB(t *testing.T) {
+	old := pdb("apps", "budget", `"app":"api"`)
+	other := pdb("apps", "budget", `"app":"other"`)
+	backup := pdb("apps", "backup", `"app":"api"`)
+	for _, tc := range []struct {
+		name, status, before, after, surviving, reason string
+	}{
+		{"removed", "removed", old, "null", "", "PDB removed"},
+		{"selector changed", "changed", old, other, other, "PDB selector changed"},
+		{"added", "added", "null", old, old, ""},
+		{"unchanged", "", old, old, old, ""},
+		{"unrelated PDB edit", "changed", old, strings.Replace(old, `"selector":`, `"minAvailable":1,"selector":`, 1), old, ""},
+		{"surviving coverage", "removed", old, "null", backup, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows := ""
+			if tc.status != "" {
+				rows = strings.Replace(rolloutRow("PodDisruptionBudget", "budget", tc.status, tc.before, tc.after), "apps/v1", "policy/v1", 1)
+			}
+			workload := func(kind, namespace, name, label string, replicas int) string {
+				return `{"kind":"` + kind + `","metadata":{"namespace":"` + namespace + `","name":"` + name + `"},` + deploymentObject(replicas, label)[1:]
+			}
+			resources := []string{
+				workload("Deployment", "apps", "api", "api", 2),
+				workload("StatefulSet", "apps", "database", "api", 3),
+				workload("Deployment", "apps", "solo", "api", 1),
+				workload("Deployment", "other", "foreign", "api", 2),
+				workload("Deployment", "apps", "unprotected", "worker", 2),
+			}
+			if tc.surviving != "" {
+				resources = append(resources, tc.surviving)
+			}
+			_, dir := runRollout(t, rolloutDiff(rows), flateResult{stdout: "[" + strings.Join(resources, ",") + "]"})
+			comment := readFile(t, filepath.Join(dir, "comment.md"))
+			if tc.reason == "" {
+				require.NotContains(t, comment, "### Drain safety")
+				return
+			}
+			section := drainSection(t, comment)
+			require.Contains(t, section, "Deployment `apps/api` has 2 replicas and no PodDisruptionBudget ("+tc.reason+")")
+			require.Contains(t, section, "StatefulSet `apps/database` has 3 replicas and no PodDisruptionBudget ("+tc.reason+")")
+			require.NotContains(t, section, "other/foreign")
+			require.NotContains(t, section, "apps/solo")
+			require.NotContains(t, section, "apps/unprotected")
+		})
+	}
+}

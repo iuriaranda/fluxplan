@@ -490,10 +490,12 @@ they get their own "Drain safety" note, separate from rollout impact.
   PodDisruptionBudgets from the same flate lookup that the rollout checks use.
   A PodDisruptionBudget in another namespace does not count. A null selector
   selects no pods, and an empty selector selects every pod in the namespace.
+- An unchanged HA workload is also listed when a PDB was removed or its selector
+  changed and no remaining PDB selects the workload. The entry gives the reason.
 - A DaemonSet has no replica count offline, so it is not listed.
 - A deleted workload is not listed.
 - When connected, fluxplan lists live PodDisruptionBudgets in each namespace
-  containing a changed or new HA workload. This requires the `list` verb on
+  containing a changed or new HA workload or one that lost PDB coverage. This requires the `list` verb on
   `poddisruptionbudgets` in the `policy` API group. The note warns for each
   budget reporting `status.disruptionsAllowed: 0` and names namespaces where
   the read failed. Offline and fallback reports mark this check as skipped.
