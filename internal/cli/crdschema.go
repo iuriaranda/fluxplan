@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -57,6 +58,7 @@ type clusterSchemaReport struct {
 	Unavailable string `json:"unavailable,omitempty"`
 	// refused is set when the cluster answered 401 or 403 to the list.
 	refused bool
+	custom  map[schemaKind]map[string]bool
 }
 
 // crdSchemaLocation is the kubeconform location for a directory that
@@ -202,7 +204,7 @@ func convertExclusiveBound(out map[string]any, bound, exclusive string) {
 // writeCRDSchemas converts every version of every CRD and writes the schemas
 // under dir. A version that cannot be converted is counted and left out.
 func writeCRDSchemas(dir string, crds []cluster.CRD) *clusterSchemaReport {
-	report := &clusterSchemaReport{}
+	report := &clusterSchemaReport{custom: make(map[schemaKind]map[string]bool)}
 	skip := func(crd cluster.CRD, version, reason string) {
 		report.Unconvertible++
 		if len(report.Details) < maxCRDDetails {
@@ -217,6 +219,9 @@ func writeCRDSchemas(dir string, crds []cluster.CRD) *clusterSchemaReport {
 		}
 	}
 	for _, crd := range crds {
+		key := schemaKind{crd.Group, crd.Kind}
+		versions := make(map[string]bool)
+		report.custom[key] = versions
 		for _, version := range crd.Versions {
 			if len(crd.Group) > 253 || !plainCRDGroup.MatchString(crd.Group) || !plainCRDKind.MatchString(crd.Kind) || !plainCRDVersion.MatchString(version.Name) {
 				skip(crd, version.Name, "the group, kind or version is not a plain name")
@@ -240,6 +245,7 @@ func writeCRDSchemas(dir string, crds []cluster.CRD) *clusterSchemaReport {
 				skip(crd, version.Name, "the schema could not be written")
 				continue
 			}
+			versions[version.Name] = true
 			report.Converted++
 		}
 	}
@@ -329,6 +335,7 @@ func clusterSchemaLoader(lister crdLister, rendered renderedCRDs) func() (string
 		}
 		report := writeCRDSchemas(dir, kept)
 		fromRender := writeCRDSchemas(dir, head)
+		maps.Copy(report.custom, fromRender.custom)
 		report.Converted += fromRender.Converted
 		report.FromRender = fromRender.Converted
 		report.Unconvertible += fromRender.Unconvertible

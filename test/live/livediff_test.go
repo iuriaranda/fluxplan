@@ -132,6 +132,11 @@ func (r liveReport) row(kind, name string) *liveRow {
 // runFluxplan runs fluxplan in live mode as the test identity against head.
 func runFluxplan(t *testing.T, head string) liveReport {
 	t.Helper()
+	return runFluxplanWithCode(t, head, 0)
+}
+
+func runFluxplanWithCode(t *testing.T, head string, wantCode int) liveReport {
+	t.Helper()
 	out := t.TempDir()
 	var stdout, stderr bytes.Buffer
 	args := []string{"--mode", "live", "--kubeconfig", readerKubeconfig(t), "--path", head, "--flate", flateBinary(t),
@@ -142,7 +147,7 @@ func runFluxplan(t *testing.T, head string) liveReport {
 	var report liveReport
 	require.NoError(t, json.Unmarshal(data, &report))
 	report.text, report.raw = stdout.String(), string(data)
-	require.Zero(t, code, "fluxplan failed:\n%s\n%s", report.text, stderr.String())
+	require.Equal(t, wantCode, code, "fluxplan failed:\n%s\n%s", report.text, stderr.String())
 	require.Equal(t, "ok", report.Live.Status, report.text)
 	return report
 }
@@ -352,4 +357,15 @@ func TestLiveDiffReadsNoSecretToReportItsDeletion(t *testing.T) {
 	report := runFluxplan(t, head)
 	require.NotNil(t, report.row("Secret", "credentials"), report.text)
 	require.Empty(t, report.LiveDiff.Failed, report.text)
+}
+
+func TestLiveOpenAPIRejectsInvalidDeployment(t *testing.T) {
+	head := headCheckout(t, "base", 1, "registry.k8s.io/pause:3.10")
+	path := filepath.Join(head, "apps", "deployment.yaml")
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	writeFile(t, path, strings.Replace(string(data), "replicas: 1", "replicas: many", 1))
+	report := runFluxplanWithCode(t, head, 1)
+	require.Contains(t, report.text, "Deployment `fixture/web`: `/spec/replicas`: got string, want integer")
+	require.NotContains(t, report.raw, "openAPIUnavailable")
 }

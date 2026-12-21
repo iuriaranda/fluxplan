@@ -25,6 +25,7 @@ const couldNotParse = "resource could not be parsed"
 const mergeKeyRejected = "resource uses a YAML merge key"
 
 type validationOptions struct {
+	openAPI   openAPIReader
 	version   string
 	locations []string
 	timeout   time.Duration     // per schema request; 0 means defaultSchemaTimeout
@@ -49,7 +50,8 @@ type validationReport struct {
 	// were looked up in, the cluster.
 	ClusterSchemas *clusterSchemaReport `json:"clusterSchemas,omitempty"`
 
-	missing map[schemaKind]int
+	OpenAPIUnavailable string `json:"openAPIUnavailable,omitempty"`
+	missing            map[schemaKind]int
 }
 
 type schemaKind struct {
@@ -92,6 +94,9 @@ func (opts validationOptions) validate(input io.Reader) *validationReport {
 		return report
 	}
 	defer fetcher.close()
+	if opts.openAPI != nil && report.ClusterSchemas != nil {
+		fetcher.openAPI = &openAPIValidation{read: opts.openAPI, groups: make(map[string]*openAPIGroup)}
+	}
 	if opts.maxSchemaDocuments > 0 {
 		fetcher.maxDocuments = opts.maxSchemaDocuments
 	}
@@ -233,6 +238,9 @@ func (report *validationReport) validateNode(checker validator.Validator, fetche
 		report.reject(doc, notPlainName)
 		return nil
 	}
+	if fetcher.openAPI != nil && report.validateLiveSchema(fetcher.openAPI, kind, apiVersion, doc, raw) {
+		return nil
+	}
 	if err := fetcher.prepareSchemas(kind, apiVersion, version); err != nil {
 		return err
 	}
@@ -307,7 +315,7 @@ func renderValidation(report *validationReport, budget int) (summary, posted, fu
 	const heading = "### Validation\n\n"
 	if report.Reason != "" {
 		summary = heading + "Validation could not run."
-		reason := sanitize(report.Reason, false)
+		reason := strings.TrimSpace(sanitize(report.Reason, false) + " " + report.openAPINote())
 		full = " " + plain(clipBytes(reason, 300)) + "\n\n"
 		posted = "\n\n"
 		for length := min(300, budget-len(summary)-len(posted)-1); length > 0; length /= 2 {
@@ -324,7 +332,7 @@ func renderValidation(report *validationReport, budget int) (summary, posted, fu
 		icon = "❌"
 	}
 	summary = fmt.Sprintf("%s%s %d resources checked, %d invalid, %d skipped (no schema)\n", heading, icon, report.Checked, report.Invalid, report.Skipped) +
-		report.ClusterSchemas.summary() + "\n"
+		report.ClusterSchemas.summary() + report.openAPINote() + "\n"
 
 	var errors, missing []string
 	for _, item := range report.Errors {
