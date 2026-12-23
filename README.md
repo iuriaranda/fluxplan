@@ -11,6 +11,8 @@ enables egress restrictions by default in GitHub Actions.
 
 ## Usage
 
+For GitHub Actions, see the [homelab and kubeboat caller guide](docs/callers.md).
+
 Build with `go build ./cmd/fluxplan` and install flate on your PATH, or choose
 its executable with `--flate`. Run `./fluxplan --path ./gitops --base main --output-dir ./reports`
 to check a checkout. Run `./fluxplan version` to print the version.
