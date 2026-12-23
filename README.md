@@ -15,6 +15,206 @@ Build with `go build ./cmd/fluxplan` and install flate on your PATH, or choose
 its executable with `--flate`. Run `./fluxplan --path ./gitops --base main --output-dir ./reports`
 to check a checkout. Run `./fluxplan version` to print the version.
 
+## GitHub Actions
+
+Pin the action to the full commit that contains `action.yml`.
+The v0.1.0 tag contains the image source but predates the action.
+Let Renovate track the action commit pin in each caller.
+
+The GitOps tree is assumed to start at the repository root.
+Set the action's `path` input when it lives in a subdirectory.
+
+### Require a live result
+
+Use a Linux runner with a route to the API server.
+Give the job a trusted kubeconfig for a dedicated CI identity.
+For example, store the file contents in a repository secret such as
+`FLUXPLAN_KUBECONFIG`.
+Restrict credentialed runs to trusted contributors.
+
+Keep the kubeconfig outside the checkout and render tree, including
+after resolving symlinks.
+The example writes under the runner's temporary action home,
+mounted at `/github/home`.
+A runner that mounts its temp directory at `/github/runner_temp`
+can also place the file there.
+Pass the **container path** in `kubeconfig`.
+Never put the file in the workspace.
+
+```yaml
+name: Live cluster plan
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    steps:
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Prepare kubeconfig
+        env:
+          CONFIG: ${{ secrets.FLUXPLAN_KUBECONFIG }}
+        run: |
+          set -eu
+          umask 077
+          dir="$RUNNER_TEMP/_github_home/.kube"
+          mkdir -p "$dir"
+          test -n "$CONFIG"
+          printf '%s' "$CONFIG" > "$dir/config"
+      # f808d8c adds the signed container action (PR #114).
+      - uses: iuriaranda/fluxplan@f808d8c6fd029476a5debd4ba22c465db97d8ada
+        id: plan
+        with:
+          base: ${{ github.event.pull_request.base.sha }}
+          output-dir: plan
+          mode: live
+          kubeconfig: /github/home/.kube/config
+      - name: Require live checks
+        if: ${{ !cancelled() }}
+        env:
+          LIVE: ${{ steps.plan.outputs.live-status }}
+          WHY: ${{ steps.plan.outputs.live-status-reason }}
+        run: |
+          printf 'Live check (%s): %s\n' "$LIVE" "$WHY"
+          test "$LIVE" = ok
+      - name: Remove kubeconfig
+        if: always()
+        run: rm -f "$RUNNER_TEMP/_github_home/.kube/config"
+```
+
+Explicit `--mode live` fails the run if it cannot reach the cluster.
+In `auto` mode a connectivity failure can produce a successful offline
+report with `live-status: fallback`.
+A refused cluster read can yield `live-status: failed` and a partial
+report.
+When live checks are required, fail the job when `live-status` is
+`fallback` or `failed`, not only when it is not `ok`.
+Requiring `ok` also catches a missing output or an unexpected offline run.
+
+### Run offline
+
+A repository without cluster access from CI needs neither a kubeconfig
+nor a live probe.
+Use `--mode offline` and expect `live-status: offline`.
+Fetch the base revision so fluxplan can render both sides.
+
+```yaml
+name: Offline cluster plan
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    steps:
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # f808d8c adds the signed container action (PR #114).
+      - uses: iuriaranda/fluxplan@f808d8c6fd029476a5debd4ba22c465db97d8ada
+        id: plan
+        with:
+          base: ${{ github.event.pull_request.base.sha }}
+          output-dir: plan
+          mode: offline
+```
+
+### Post one comment per pull request
+
+Grant `pull-requests: write` alongside `contents: read` when the
+workflow may comment.
+Append this step to the job.
+The stable header identifies the comment to update on later pushes.
+Fork pull requests normally have a read-only token, so the step skips
+them.
+
+```yaml
+- name: Update fluxplan comment
+  if: >-
+    !cancelled() &&
+    steps.plan.outputs.comment-path != '' &&
+    github.event.pull_request.head.repo.full_name ==
+    github.repository &&
+    github.actor != 'dependabot[bot]'
+  # sticky-pull-request-comment v2.9.4
+  uses: marocchino/sticky-pull-request-comment@773744901bac0e8cbb5a0dc842800d45e9b2b405
+  with:
+    header: fluxplan
+    path: ${{ steps.plan.outputs.comment-path }}
+```
+
+Post the comment even when a reportable check fails.
+For artifacts, upload only the files from `report-path` and `json-path`.
+Set a short retention period, such as `retention-days: 14`.
+Reports can include plain ConfigMap values and workload arguments.
+
+### Verify the image behind the action pin
+
+Read `runs.image` in [the pinned action][action-pin].
+Copy the digest after `@sha256:` into the command below (split here
+for readability).
+Verify that exact digest against the release workflow identity before
+adopting or updating the pin.
+
+```sh
+image=ghcr.io/iuriaranda/fluxplan
+digest=9e3c9271187bc3d668b4936249ed741
+digest=${digest}92483b7b69239975401c55104919ae63e
+repo=https://github.com/iuriaranda/fluxplan
+workflow=$repo/.github/workflows/release.yml
+issuer=https://token.actions.githubusercontent.com
+cosign verify \
+  --certificate-identity "$workflow@refs/tags/v0.1.0" \
+  --certificate-oidc-issuer "$issuer" \
+  "$image@sha256:$digest"
+```
+
+### Grant live access and enforce dry-run writes
+
+Grant discovery reads, including `/version` and OpenAPI,
+and permission to list namespaces for the probe.
+Scope `get`, `create` and `patch` to the kinds being compared.
+Server-side apply needs the write verbs even for dry runs.
+Keep core Secrets inaccessible and omit privileges to manage RBAC or
+admission policy.
+
+Grant list access for the live checks the workflow uses:
+
+- Kustomizations and HelmReleases for Flux inventories.
+- CRDs for cluster schemas.
+- Nodes, Pods and Jobs for capacity and CronJob checks.
+- PVCs, PVs, StorageClasses and CSIStorageCapacities for storage.
+- PodDisruptionBudgets for drain safety.
+
+RBAC alone permits persistent writes with those same verbs.
+Bind a fail-closed ValidatingAdmissionPolicy to the CI identity with
+the binding action `Deny`.
+Require `request.dryRun == true` on mutations.
+See the [example role, policy and binding][identity] and
+[live mode](#live-mode) in this document.
+
+Check enforcement outside fluxplan in a disposable namespace.
+Using the CI identity, apply a harmless test ConfigMap with
+`kubectl apply --server-side --dry-run=server -f probe.yaml`.
+It should pass.
+Repeat without `--dry-run=server` and require a denial **from the
+dry-run-only policy**.
+As an administrator, confirm the ConfigMap is absent.
+If it exists, remove it and fix the binding before issuing the CI
+credential.
+The [live harness](docs/live-harness.md) exercises this separately in
+kind.
+fluxplan itself never probes with a persistent write.
+
+[action-pin]: https://github.com/iuriaranda/fluxplan/blob/f808d8c6fd029476a5debd4ba22c465db97d8ada/action.yml
+[identity]: test/live/testdata/identity.yaml
+
 ## Install a release binary
 
 Releases publish standalone binaries for Linux and macOS, on amd64 and arm64, with a `checksums.txt` file. Download the archive for your platform and the checksums from the [releases page](https://github.com/iuriaranda/fluxplan/releases), then verify and unpack it:
@@ -356,7 +556,7 @@ the whole warning. The full report retains the complete render result.
 On HTTP 401 or 403, the live checks section reports the refusal and appends
 the optional RBAC hint. The hint is flattened to one line and
 limited to 500 UTF-8 bytes. A refusal changes an otherwise successful report
-to `partial`. A refusal (401 or 403) or an `auto`-mode fallback leaves the exit code governed by the render and validation results. An explicit `--mode live` that cannot use or reach the cluster fails the run: exit code `1`, `live-status=failed`, `status` `failed` in `changes.json`, and a fixed `❌ **The live check failed:** …` banner first in both Markdown reports. Callers should fail their job when `live-status` is `fallback` or `failed`. kubeboat runs with `--mode offline`.
+to `partial`. A refusal (401 or 403) or an `auto`-mode fallback leaves the exit code governed by the render and validation results. An explicit `--mode live` that cannot use or reach the cluster fails the run: exit code `1`, `live-status=failed`, `status` `failed` in `changes.json`, and a fixed `❌ **The live check failed:** …` banner first in both Markdown reports. Callers should fail their job when `live-status` is `fallback` or `failed`. A repository without cluster access from CI typically runs with `--mode offline`.
 
 Every cluster request goes through a guarded transport. It allows GET for
 reads, lists, watches, and discovery, and allows server-side apply PATCH

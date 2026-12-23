@@ -47,7 +47,7 @@
       "extractVersion": "^v(?<version>.+)$"
     },
     {
-      "description": "Keep the node image on the homelab Kubernetes minor supported by kind.",
+      "description": "Keep the kind node image on the Kubernetes minor the live harness targets.",
       "matchDepNames": ["kindest/node"],
       "allowedVersions": "/^v1\\.34\\.\\d+$/"
     },

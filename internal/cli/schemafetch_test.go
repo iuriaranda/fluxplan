@@ -267,7 +267,7 @@ func TestSchemaLocationSetupErrorsUseFixedText(t *testing.T) {
 	}
 }
 
-// loopbackCanary is a plain-HTTP loopback server standing in for Bosun's
+// loopbackCanary is a plain-HTTP loopback server standing in for an external
 // SSRF canary, plus a local schema location whose parent directory holds a
 // schema with a $ref to the canary.
 type loopbackCanary struct {

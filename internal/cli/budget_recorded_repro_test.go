@@ -10,12 +10,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Bosun's repro, recorded from real flate 0.8.2: 3 changed 3-replica
-// Deployments without a PodDisruptionBudget and 24 invalid ConfigMaps with
-// long names, at a 6000-byte budget. The flate outputs and the
-// ConfigMap schema are fixtures, so the test needs no network.
-func TestBosunRecordedReproKeepsTheCommentWithinTheBudget(t *testing.T) {
-	dir0 := "testdata/bosun-repro3"
+// Recorded repro from real flate 0.8.2: 3 changed 3-replica Deployments
+// without a PodDisruptionBudget and 24 invalid ConfigMaps with long names,
+// at a 6000-byte budget. The flate outputs and the ConfigMap schema are
+// fixtures, so the test needs no network.
+func TestRecordedReproKeepsTheCommentWithinTheBudget(t *testing.T) {
+	dir0 := "testdata/budget-recorded-repro3"
 	repo := fixtureRepo(t)
 	fake := fakeFlateWithResults(t, repo, flateResult{}, flateResult{stdout: readFile(t, filepath.Join(dir0, "diff.json"))}, flateResult{stdout: "[]"}, flateResult{stdout: "[]"},
 		flateResult{stdout: readFile(t, filepath.Join(dir0, "build.yaml"))}, baseFlateResults{rollout: flateResult{stdout: readFile(t, filepath.Join(dir0, "lookup.json"))}})
