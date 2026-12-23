@@ -1,10 +1,10 @@
 # Security review: fluxplan, revision 3 (2026-12-08)
 
 **Verdict:** PASS
-**Gate:** No critical or high finding is open. One new medium (SR-10) and two new lows (SR-11, SR-12) are open, each with a small PRD fix proposed below and not applied. Iuri decides before to-issues, which has not run.
+**Gate:** No critical or high finding is open. One new medium (SR-10) and two new lows (SR-11, SR-12) are open, each with a small PRD fix proposed below and not applied. The project decides before to-issues, which has not run.
 **Previous reviews:** [2026-12-08-fluxplan.md](2026-12-08-fluxplan.md) (MITIGATE), [2026-12-08-fluxplan-revision.md](2026-12-08-fluxplan-revision.md) (PASS; SR-8 and SR-9 open).
 **PRD revision reviewed:** `1a12af0` (flate only, Secrets from flate, sandbox field list, comment budget in bytes, caller fails on fallback).
-**Clones:** home-operations/flate@618e44b (v0.8.2), fluxcd/flux2@23dcfe9 (v2.10.1), kubernetes-sigs/kustomize@168971a (kustomize/v5.7.1), fluxcd/helm-controller@1146382, actions/runner@34c96b7, homelab@b7cde8f, kubeboat@b87e2f6. Runtime checks used flate 0.8.2 on throwaway fixtures under `/tmp`, local only.
+**Clones:** home-operations/flate@618e44b (v0.8.2), fluxcd/flux2@23dcfe9 (v2.10.1), kubernetes-sigs/kustomize@168971a (kustomize/v5.7.1), fluxcd/helm-controller@1146382, actions/runner@34c96b7, live consumer fixture (shallow clone), offline consumer fixture (shallow clone). Runtime checks used flate 0.8.2 on throwaway fixtures under `/tmp`, local only.
 
 ## Summary
 
@@ -20,7 +20,7 @@ Dropping the flux binary removes one renderer, one trust boundary and the SR-3 s
 | fluxplan → live cluster | dry-run apply of rendered objects | cluster state | SR-2 dry-run-only client wrapper; caller RBAC and admission policy | unchanged from revision 2 |
 | fluxplan → public outputs | comment, artifact, JSON, logs | Secret values, PR-controlled text | SR-4 escaping; SR-5 redaction limits; identity and action only | `flate diff -o json --skip-kinds=CustomResourceDefinition` contains plain Secret values (fixture). See SR-10 |
 | registry → CI job | image with bundled flate | binary integrity | digest pin, cosign, SR-6, SR-7 | unchanged |
-| live → offline fallback | mode decision | completeness | warning, `live-status`, homelab job fails on `fallback` (SR-9) | PRD "Caller guidance" |
+| live → offline fallback | mode decision | completeness | warning, `live-status`, live-consumer workflow fails on `fallback` (SR-9) | PRD "Caller guidance" |
 
 Canary run on flate 0.8.2 (all exit 1, no canary content in output): relative `../` resource, symlink to an outside file, `configMapGenerator` `envs`, `configMapGenerator` `files`, `patches[].path`, `replacements[].path`, component referencing an outside file.
 
@@ -42,7 +42,7 @@ Canary run on flate 0.8.2 (all exit 1, no canary content in output): relative `.
 - **Status:** fixed in PRD. The PRD lists the fields, resolves symlinks, rejects unknown file-reference fields and adds a unit test over the kustomize `Kustomization` type. Checked against kustomize `api/types/kustomization.go`, `kvpairsources.go:23,30,35`, `patch.go:14`, `replacementfield.go:8`, `helmchartargs.go:23,34,64,69`, `api/krusty/kustomizer.go:79-80`. No file-reference field is missing from the PRD list.
 
 ### SR-9 low — live-to-offline fallback can hide a missing live check
-- **Status:** fixed in PRD (D2e). The homelab workflow fails when `live-status` is `fallback`. Residual: someone who can break the cluster path can fail homelab's check (availability only).
+- **Status:** fixed in PRD (D2e). The live-consumer workflow fails when `live-status` is `fallback`. Residual: someone who can break the cluster path can fail the live-consumer check (availability only).
 
 ### SR-10 medium — `flate diff` with Secrets included prints plain Secret diffs
 - **Where:** "Secrets are listed by name and action only": "fluxplan runs flate with `--skip-kinds=CustomResourceDefinition`", together with "the offline rendered diff against the base branch (`flate diff -o json`)".
@@ -72,4 +72,4 @@ Canary run on flate 0.8.2 (all exit 1, no canary content in output): relative `.
 ## Notes for ground-truth
 
 - GT-17 and GT-18 of the first ground-truth report are the reason for the Secret decision. This revision keeps them correct: flate keeps plain values and ciphertext, and skips Secrets by default.
-- The PRD counts 77 extra objects on kubeboat as HelmRelease output. Of these, 4 (cert-manager hooks) lack the helm-controller label and are identified by their `helm.sh/hook` annotation.
+- The PRD counts 77 extra objects on the offline consumer fixture as HelmRelease output. Of these, 4 (cert-manager hooks) lack the helm-controller label and are identified by their `helm.sh/hook` annotation.
