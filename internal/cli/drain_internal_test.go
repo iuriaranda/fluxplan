@@ -29,7 +29,7 @@ func TestDrainSkippedLineIsWordedByMode(t *testing.T) {
 }
 
 // Validation findings are failures, so they get room before the drain section.
-// Bosun's repro: 24 invalid ConfigMaps and 60 changed HA Deployments at a
+// Recorded repro: 24 invalid ConfigMaps and 60 changed HA Deployments at a
 // 9000-byte budget must keep validation findings in the comment.
 func TestValidationFindingsGetRoomBeforeDrainSafety(t *testing.T) {
 	r := drainFixtureReport(liveOffline, 60)

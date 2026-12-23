@@ -29,7 +29,7 @@ func TestCheckKubeconfigAcceptsOnlyTheHarnessCluster(t *testing.T) {
 	}{
 		{"harness", "fluxplan-live", "https://127.0.0.1:6443", true},
 		{"ipv6 loopback", "fluxplan-live", "https://[::1]:6443", true},
-		{"other cluster", "homelab", "https://127.0.0.1:6443", false},
+		{"other cluster", "other-cluster", "https://127.0.0.1:6443", false},
 		{"remote server", "fluxplan-live", "https://10.0.0.1:6443", false},
 		{"named host", "fluxplan-live", "https://api.example.test:6443", false},
 	} {
@@ -53,8 +53,8 @@ func TestCheckUsernameAcceptsOnlyTheTestIdentity(t *testing.T) {
 
 func TestCheckKubeconfigRefusesAnotherCurrentContext(t *testing.T) {
 	config := kubeconfig("fluxplan-live", "https://127.0.0.1:6443")
-	config.Contexts["homelab"] = &clientcmdapi.Context{Cluster: "fluxplan-live"}
-	config.CurrentContext = "homelab"
+	config.Contexts["other-cluster"] = &clientcmdapi.Context{Cluster: "fluxplan-live"}
+	config.CurrentContext = "other-cluster"
 	require.ErrorIs(t, checkKubeconfig(config), errNotHarness)
 }
 

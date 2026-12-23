@@ -14,7 +14,7 @@ import (
 	"k8s.io/utils/ptr"
 )
 
-// CPU and memory inputs and expectations from flux-ci-actions' test_capacity.py at b4c5b68.
+// CPU and memory inputs and expectations from the predecessor reference test_capacity.py.
 func TestReferenceCapacity(t *testing.T) {
 	data, err := os.ReadFile("testdata/capacity.jsonl")
 	require.NoError(t, err)

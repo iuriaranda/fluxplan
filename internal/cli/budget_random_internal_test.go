@@ -29,7 +29,7 @@ func fixedPartsBytes(r report) int {
 	return len(posted)
 }
 
-// The ranges follow Bosun's randomized check: up to 399 changed rows and
+// The ranges follow a randomized budget check: up to 399 changed rows and
 // budgets up to 20,000 bytes.
 func randomBudgetReport(rng *rand.Rand) report {
 	pieces := []string{"a", "漢", "🌱", "xyz-"}
