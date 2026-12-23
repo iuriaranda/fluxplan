@@ -373,9 +373,9 @@ func TestLiveOpenAPIRejectsInvalidDeployment(t *testing.T) {
 func TestLiveDiffShowsKubectlOwnedDrift(t *testing.T) {
 	head := headCheckout(t, "base", 0, "registry.k8s.io/pause:3.10")
 	// This head adopts the existing kubectl-applied fixture into the Kustomization.
-	writeFile(t, filepath.Join(head, "apps", "added.yaml"), "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: unknown-cm\n  namespace: fixture\ndata:\n  mode: head\n")
+	writeFile(t, filepath.Join(head, "apps", "added.yaml"), "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: kubectl-drift\n  namespace: fixture\ndata:\n  mode: head\n")
 	report := runFluxplan(t, head)
-	row := report.row("ConfigMap", "unknown-cm")
+	row := report.row("ConfigMap", "kubectl-drift")
 	require.NotNil(t, row, report.text)
 	changes := map[string]string{}
 	for _, edit := range row.Edits {
