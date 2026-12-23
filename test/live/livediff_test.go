@@ -369,3 +369,18 @@ func TestLiveOpenAPIRejectsInvalidDeployment(t *testing.T) {
 	require.Contains(t, report.text, "Deployment `fixture/web`: `/spec/replicas`: got string, want integer")
 	require.NotContains(t, report.raw, "openAPIUnavailable")
 }
+
+func TestLiveDiffShowsKubectlOwnedDrift(t *testing.T) {
+	head := headCheckout(t, "base", 0, "registry.k8s.io/pause:3.10")
+	// This head adopts the existing kubectl-applied fixture into the Kustomization.
+	writeFile(t, filepath.Join(head, "apps", "added.yaml"), "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: unknown-cm\n  namespace: fixture\ndata:\n  mode: head\n")
+	report := runFluxplan(t, head)
+	row := report.row("ConfigMap", "unknown-cm")
+	require.NotNil(t, row, report.text)
+	changes := map[string]string{}
+	for _, edit := range row.Edits {
+		changes[edit.Path] = edit.Change
+	}
+	require.Equal(t, "changed", changes["data.mode"])
+	require.Equal(t, "removed", changes["data.stale"])
+}

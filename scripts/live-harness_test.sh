@@ -60,7 +60,7 @@ grep -q 'kind: ValidatingAdmissionPolicy$' "$d/applied" || fail "the dry-run-onl
 grep -Eq '^kubectl .*wait .*kustomization/apps' "$d/calls" || fail "seed must wait for the Kustomization"
 grep -Eq '^kubectl .*apply --server-side --field-manager=helm-controller -f .*/helm/ssa.yaml' "$d/calls" || { cat "$d/calls"; fail "seed must apply the server-side release object as helm-controller"; }
 grep -Eq '^kubectl .*apply --field-manager=helm-controller -f .*/helm/csa.yaml' "$d/calls" || fail "seed must apply the client-side release object as helm-controller"
-grep -Eq '^kubectl .*apply --server-side --field-manager=other-tool -f .*/helm/unknown.yaml' "$d/calls" || fail "seed must apply the undetermined release object as another manager"
+grep -Eq '^kubectl .*apply --server-side --field-manager=kubectl -f .*/helm/unknown.yaml' "$d/calls" || fail "seed must apply the undetermined release object as another manager"
 grep -Eq '^kubectl .*-n fixture scale deployment/web --replicas=2' "$d/calls" || { cat "$d/calls"; fail "seed must scale the Deployment so another field manager owns spec.replicas"; }
 grep -Eq '^go test -tags live -count=1 \./test/live/\.\.\.' "$d/calls" || fail "the live tests must run"
 grep -Eq '^kind delete cluster --name fluxplan-live' "$d/calls" || fail "the cluster must be deleted after the run"

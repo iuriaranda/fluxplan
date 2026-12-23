@@ -18,6 +18,7 @@ import (
 	"github.com/iuriaranda/fluxplan/internal/cluster"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"go.yaml.in/yaml/v4"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 // A CustomResourceDefinition carries an OpenAPI v3 schema. kubeconform wants a
@@ -49,6 +50,9 @@ type unconvertibleCRD struct {
 
 // clusterSchemaReport says where the schemas of custom resources came from.
 type clusterSchemaReport struct {
+	// Rendered CRD versions whose definition is absent from the live CRD list.
+	missingCRDs map[schema.GroupVersionKind]bool
+
 	Converted     int                `json:"converted"`
 	FromRender    int                `json:"fromRender,omitempty"`
 	Unconvertible int                `json:"unconvertible"`
@@ -328,12 +332,23 @@ func clusterSchemaLoader(lister crdLister, rendered renderedCRDs) func() (string
 			overridden[[2]string{crd.Group, crd.Kind}] = true
 		}
 		kept := crds[:0:0]
+		installed := map[string]bool{}
 		for _, crd := range crds {
+			installed[crd.Name] = true
 			if !overridden[[2]string{crd.Group, crd.Kind}] {
 				kept = append(kept, crd)
 			}
 		}
 		report := writeCRDSchemas(dir, kept)
+		report.missingCRDs = map[schema.GroupVersionKind]bool{}
+		for _, crd := range head {
+			if installed[crd.Name] || crd.Name == "" {
+				continue
+			}
+			for _, version := range crd.Versions {
+				report.missingCRDs[schema.GroupVersionKind{Group: crd.Group, Version: version.Name, Kind: crd.Kind}] = true
+			}
+		}
 		fromRender := writeCRDSchemas(dir, head)
 		maps.Copy(report.custom, fromRender.custom)
 		report.Converted += fromRender.Converted

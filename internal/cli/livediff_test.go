@@ -81,6 +81,7 @@ func liveFlate(t *testing.T, objects ...object) string {
 // liveOptions is what the fake flate prints. The head and base Secret lists
 // are told apart by the path flate is asked to build.
 type liveOptions struct {
+	crdYAML     string
 	rendered    []object
 	base        string // the --base revision, empty for none
 	diff        string // the output of flate diff
@@ -123,6 +124,7 @@ func liveFlateWith(t *testing.T, opts liveOptions) string {
 		diff = "[]"
 	}
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "diff.json"), []byte(diff), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "crds.yaml"), []byte(opts.crdYAML), 0o600))
 	script := filepath.Join(dir, "flate")
 	body := fmt.Sprintf(`#!/bin/sh
 path=
@@ -133,6 +135,7 @@ for arg in "$@"; do
   [ "$previous" = -p ] && path=$arg
   previous=$arg
   case "$arg" in
+    --only-kinds=CustomResourceDefinition) cat %[8]s; exit 0 ;;
     --only-kinds=*) only=1 ;;
     json) json=1 ;;
   esac
@@ -149,7 +152,7 @@ if [ "$only" = 1 ]; then
 fi
 if [ "$json" = 1 ]; then cat %[1]s; else cat %[2]s; fi
 `, shellQuote(list), shellQuote(filepath.Join(dir, "docs.yaml")), shellQuote(filepath.Join(dir, "diff.json")),
-		shellQuote(headSecrets), shellQuote(baseSecrets), shellQuote(opts.headPath), map[bool]int{false: 0, true: 1}[opts.failHead])
+		shellQuote(headSecrets), shellQuote(baseSecrets), shellQuote(opts.headPath), map[bool]int{false: 0, true: 1}[opts.failHead], shellQuote(filepath.Join(dir, "crds.yaml")))
 	require.NoError(t, os.WriteFile(script, []byte(body), 0o755))
 	return script
 }
@@ -157,10 +160,11 @@ if [ "$json" = 1 ]; then cat %[1]s; else cat %[2]s; fi
 type apiRequest struct{ method, path, query, contentType, body string }
 
 type fakeAPI struct {
-	mu       sync.Mutex
-	requests []apiRequest
-	live     map[string]object
-	forbid   map[string]bool
+	mu          sync.Mutex
+	requests    []apiRequest
+	live        map[string]object
+	patchResult object
+	forbid      map[string]bool
 	// forbidGet makes the GET of an object answer Forbidden.
 	forbidGet map[string]bool
 	server    *httptest.Server
@@ -221,6 +225,13 @@ func newFakeAPI(t *testing.T, live map[string]object) *fakeAPI {
 		api.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
+		case "/apis/apiextensions.k8s.io/v1/customresourcedefinitions":
+			if list := api.live["crdList"]; list != nil {
+				_ = json.NewEncoder(w).Encode(list)
+			} else {
+				status(w, http.StatusNotFound, "NotFound", "no route")
+			}
+			return
 		case "/apis/policy/v1/namespaces/fixture/poddisruptionbudgets":
 			if r.Method == http.MethodGet && api.live["pdbList"] != nil {
 				_ = json.NewEncoder(w).Encode(api.live["pdbList"])
@@ -297,6 +308,10 @@ func newFakeAPI(t *testing.T, live map[string]object) *fakeAPI {
 			}
 			if r.URL.Query().Get("force") != "true" {
 				status(w, http.StatusConflict, "Conflict", "conflict with another manager")
+				return
+			}
+			if api.patchResult != nil {
+				_ = json.NewEncoder(w).Encode(api.patchResult)
 				return
 			}
 			var applied object
@@ -1018,4 +1033,71 @@ func TestLiveDiffWarnsOnceAboutApproximateReleasesThatHaveRows(t *testing.T) {
 	require.Equal(t, 1, strings.Count(run.stdout, "cannot be compared exactly"), "one line, not one per release")
 	require.Contains(t, run.stdout, "HelmReleases `fixture/a`, `fixture/b`, `fixture/c`, `fixture/d`, `fixture/e` and 3 more cannot be compared exactly")
 	require.NotContains(t, run.stdout, "fixture/quiet`")
+}
+
+func TestLiveDiffReportsMissingRenderedCRD(t *testing.T) {
+	api := newFakeAPI(t, map[string]object{"crdList": {"items": []any{}}})
+	run := runLiveWith(t, api, liveOptions{
+		rendered: []object{owned(apps, object{"apiVersion": "example.test/v1", "kind": "Widget", "metadata": object{"name": "w", "namespace": "fixture"}})},
+		crdYAML: `apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: widgets.example.test
+spec:
+  group: example.test
+  names:
+    kind: Widget
+  versions:
+    - name: v1
+      served: true
+`,
+	})
+	require.Contains(t, run.stdout, "Widget `fixture/w` (the CRD is not installed)")
+}
+
+func TestLiveDiffRemovesOnlyReclaimedUndeclaredFields(t *testing.T) {
+	for _, manager := range []struct{ name, operation string }{
+		{"kubectl", "Apply"}, {"kubectl", "Update"}, {"before-first-apply", "Update"}, {"kustomize-controller", "Update"},
+	} {
+		t.Run(manager.name+manager.operation, func(t *testing.T) {
+			live := stored(ldConfigMap("fixture", "settings", "manual"), "4")
+			live["data"].(object)["stale"] = "manual"
+			live["data"].(object)["shared"] = "retained"
+			fields := func(name, op string, keys object) object {
+				return object{"manager": name, "operation": op, "apiVersion": "v1", "fieldsType": "FieldsV1", "fieldsV1": object{"f:data": keys}}
+			}
+			live["metadata"].(object)["managedFields"] = []any{
+				fields(manager.name, manager.operation, object{"f:mode": object{}, "f:stale": object{}, "f:shared": object{}}),
+				fields("another-controller", "Update", object{"f:shared": object{}}),
+			}
+			api := newFakeAPI(t, map[string]object{"configmaps/fixture/settings": live})
+			api.patchResult = stored(ldConfigMap("fixture", "settings", "head"), "5")
+			api.patchResult["data"].(object)["stale"] = "manual"
+			api.patchResult["data"].(object)["shared"] = "retained"
+			run := runLive(t, api, owned(apps, ldConfigMap("fixture", "settings", "head")))
+			require.Contains(t, run.stdout, "data.stale")
+			require.Contains(t, run.stdout, "data.mode")
+			require.NotContains(t, run.stdout, "data.shared")
+		})
+	}
+}
+
+func TestLiveDiffReclaimsListItemsByKeyAndKeepsHPAReplicas(t *testing.T) {
+	head := owned(apps, deployment(1))
+	delete(head["spec"].(object), "replicas")
+	live := stored(deployment(3), "4")
+	pod := live["spec"].(object)["template"].(object)["spec"].(object)
+	pod["containers"] = append([]any{object{"name": "manual", "image": "example.test/manual"}}, pod["containers"].([]any)...)
+	live["metadata"].(object)["managedFields"] = []any{
+		object{"manager": "kubectl", "operation": "Update", "apiVersion": "apps/v1", "fieldsType": "FieldsV1", "fieldsV1": object{
+			"f:spec": object{"f:template": object{"f:spec": object{"f:containers": object{
+				`k:{"name":"manual"}`: object{".": object{}, "f:name": object{}, "f:image": object{}},
+			}}}}}},
+		object{"manager": "horizontal-pod-autoscaler", "operation": "Update", "subresource": "scale", "apiVersion": "apps/v1", "fieldsType": "FieldsV1", "fieldsV1": object{"f:spec": object{"f:replicas": object{}}}},
+	}
+	api := newFakeAPI(t, map[string]object{"deployments/fixture/web": live})
+	api.patchResult = live
+	run := runLive(t, api, head)
+	require.Contains(t, run.stdout, "removed manual container")
+	require.NotContains(t, run.stdout, "spec.replicas")
 }

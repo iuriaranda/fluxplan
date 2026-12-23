@@ -230,3 +230,12 @@ All seven fixes from the [security review of 2026-12-08](security-review/2026-12
 
 - **D4a. GT-48.** Placeholder key names use the Kubernetes key rule `[-._a-zA-Z0-9]+`. See "Placeholder file safety".
 - **D4b. SR-13.** The stderr of the `flate build --only-kinds=Secret` identity call is discarded (Changed 2026-12-08 by Iuri: redactor removed), parser errors show only the document index and kind, and a canary test covers it. See "Secrets: created and deleted only".
+
+### Kustomization live drift (Iuri, 2026-12-23)
+
+After a successful dry run, kustomize-controller can take over fields owned by
+`kubectl` (Apply and Update), `before-first-apply` (Update), and its own
+Update manager. The live comparison accounts for these fields locally using
+the live managed fields and the head render. It shows removals of fields absent
+from Git that only those managers own. Fluxplan does not write to the cluster
+to model the takeover. HelmRelease objects use their existing comparison.
