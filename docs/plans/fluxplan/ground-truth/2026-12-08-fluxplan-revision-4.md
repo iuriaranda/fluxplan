@@ -4,7 +4,7 @@
 **Previous reports:** [2026-12-08-fluxplan.md](2026-12-08-fluxplan.md), [revision 3](2026-12-08-fluxplan-revision-3.md).
 **Method:** sequential checks by one agent against shallow clones, official docs and local runs of flate 0.8.2 on throwaway fixtures. Not independent subagent reviews.
 
-**Clones** (under `.agents_source/`, git-ignored): flate `618e44b` (v0.8.2), flux2 `23dcfe9`, kustomize-controller `9ed68b7`, helm-controller `1146382`, kustomize `168971a`, kubeconform `0563200`, runner `34c96b7`, cosign `7e6aad1`, offline consumer fixture, live consumer fixture.
+**Clones** (under `.agents_source/`, git-ignored): flate `618e44b` (v0.8.2), flux2 `23dcfe9`, kustomize-controller `9ed68b7`, helm-controller `1146382`, kustomize `168971a`, kubeconform `0563200`, runner `34c96b7`, cosign `7e6aad1`, the offline consumer fixture, the live consumer fixture.
 
 ## Summary
 
@@ -22,9 +22,9 @@
 | GT-51 | VERIFIED | The identity call still emits Secret values | fixture: `flate build --only-kinds=Secret -o json` contains `stringData` with the plain canary (2 matches). See security review SR-13 |
 | GT-52 | VERIFIED | Flux inventories list applied objects by identity, including kind, and carry no content | kustomize-controller `api/v1/inventory_types.go:27-33`; helm-controller `api/v2/inventory_types.go:36-43`; both use `ID` in the form `<namespace>_<name>_<group>_<kind>` |
 | GT-53 | VERIFIED | The reference left Secret deletions out of its inventory comparison because Secrets cannot be read or dry-run, not because the inventory lacks them | the predecessor reference-actions repo ("Secret and RBAC kinds are not returned. They cannot be read or dry-run by this identity") |
-| GT-54 | VERIFIED | Without `--cache-dir`, flate stores no render cache | `--cache-dir` has an empty default (`flate build --help`). Runs: no flate cache directory appeared under `~/.cache` or `/tmp` after `flate build` on the fixture and on offline consumer fixture |
+| GT-54 | VERIFIED | Without `--cache-dir`, flate stores no render cache | `--cache-dir` has an empty default (`flate build --help`). Runs: no flate cache directory appeared under `~/.cache` or `/tmp` after `flate build` on the fixture and on the offline consumer fixture |
 | GT-55 | VERIFIED | flate refuses the seven file-escape forms | flate `internal/engine/tree/tree.go:18`; canary run of 2026-12-08 (relative `../`, symlink, generator `envs`, generator `files`, `patches[].path`, `replacements[].path`, component with outside resource): all exit 1, no leak |
-| GT-56 | VERIFIED | flate renders Kustomizations and HelmReleases, so it is the only renderer | flate `README.md:65`; live consumer fixture and offline consumer fixture side-by-side renders (revision 3 report, GT-42, GT-43) |
+| GT-56 | VERIFIED | flate renders Kustomizations and HelmReleases, so it is the only renderer | flate `README.md:65`; the live consumer fixture and the offline consumer fixture side-by-side renders (revision 3 report, GT-42, GT-43) |
 | GT-30 | UNCERTAIN | GitHub comment limit of 65,536 | unchanged from revision 3; the PRD counts UTF-8 bytes with a 60,000-byte budget |
 
 Unchanged and not re-run: all earlier VERIFIED claims that the PRD still makes (revision 3 report).

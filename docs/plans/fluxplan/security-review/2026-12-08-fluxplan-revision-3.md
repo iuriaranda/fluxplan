@@ -4,7 +4,7 @@
 **Gate:** No critical or high finding is open. One new medium (SR-10) and two new lows (SR-11, SR-12) are open, each with a small PRD fix proposed below and not applied. The project decides before to-issues, which has not run.
 **Previous reviews:** [2026-12-08-fluxplan.md](2026-12-08-fluxplan.md) (MITIGATE), [2026-12-08-fluxplan-revision.md](2026-12-08-fluxplan-revision.md) (PASS; SR-8 and SR-9 open).
 **PRD revision reviewed:** `1a12af0` (flate only, Secrets from flate, sandbox field list, comment budget in bytes, caller fails on fallback).
-**Clones:** home-operations/flate@618e44b (v0.8.2), fluxcd/flux2@23dcfe9 (v2.10.1), kubernetes-sigs/kustomize@168971a (kustomize/v5.7.1), fluxcd/helm-controller@1146382, actions/runner@34c96b7, live consumer fixture (shallow clone), offline consumer fixture (shallow clone). Runtime checks used flate 0.8.2 on throwaway fixtures under `/tmp`, local only.
+**Clones:** home-operations/flate@618e44b (v0.8.2), fluxcd/flux2@23dcfe9 (v2.10.1), kubernetes-sigs/kustomize@168971a (kustomize/v5.7.1), fluxcd/helm-controller@1146382, actions/runner@34c96b7, the live consumer fixture (shallow clone), the offline consumer fixture (shallow clone). Runtime checks used flate 0.8.2 on throwaway fixtures under `/tmp`, local only.
 
 ## Summary
 

@@ -2,7 +2,7 @@
 
 ## Problem Statement
 
-A pull request to a Flux GitOps repository changes manifests, but the reviewer cannot easily see what will actually change on the cluster, whether the manifests are valid, whether the changed workloads will restart, whether that restart means downtime, and whether the cluster has room for the new requests. Today those answers come from several workflows built from bash and Python scripts (closed predecessor workflows in private consumer repositories (reference actions and live and offline consumers)). They are hard to maintain and cannot be run locally.
+A pull request to a Flux GitOps repository changes manifests, but the reviewer cannot easily see what will actually change on the cluster, whether the manifests are valid, whether the changed workloads will restart, whether that restart means downtime, and whether the cluster has room for the new requests. Today those answers come from closed predecessor workflows that use bash and Python scripts in private repositories for reference actions and for live and offline consumers. They are hard to maintain and cannot be run locally.
 
 ## Solution
 
@@ -33,7 +33,7 @@ Trust boundaries: the GitOps checkout is pull request content and is untrusted. 
 1. As a reviewer, I want one comment that lists every resource the pull request changes, with its action and owning Flux object, so that I can see the blast radius at a glance.
 2. As a reviewer, I want to know which workloads will roll and whether that means downtime, so that I can judge the risk before merging, and see in a separate drain-safety note which HA workloads lack a PodDisruptionBudget.
 3. As a reviewer, I want to see whether the changed workloads fit on the cluster per node, including storage, so that a merge does not leave pods pending.
-4. As a maintainer of a repo without cluster access from CI , I want validation and a rendered diff against the base branch, with the live sections clearly marked as skipped, so that offline repos get the same report shape.
+4. As a maintainer of a repo without cluster access from CI, I want validation and a rendered diff against the base branch, with the live sections clearly marked as skipped, so that offline repos get the same report shape.
 5. As a developer, I want to run fluxplan locally with my own kubeconfig and get the same report as CI, so that I can check a change before pushing.
 6. As a maintainer, I want the tool and its bundled flate version pinned and verifiable, so that CI runs a known set of binaries.
 
@@ -51,7 +51,7 @@ Each decision below was made by the project on 2026-12-08 unless marked "default
 ### Rendering and engines
 
 - **flate is the only external renderer binary (D1, project decision 2026-12-08).** fluxplan shells out to `flate` for all rendering and offline checks: `flate build` for Kustomizations and HelmReleases (`flate build hr` for a single HelmRelease), `flate test` for the offline render test, and `flate diff -o json` for the offline rendered diff against the base branch. flate renders Flux Kustomizations, HelmReleases and ResourceSets. The flux CLI is not used. flate is AGPL-3.0, so it must not be linked into the MIT code: it runs as a separate process.
-- **Renderer decision (D1).** The project decided flate only, provided a side-by-side render on offline consumer fixture matched, as it did on live consumer fixture. Both renders were run locally on 2026-12-08 (flux 2.10.1 `build kustomization --recursive --local-sources --dry-run` against flate 0.8.2 `build`):
+- **Renderer decision (D1).** The project decided flate only, provided a side-by-side render on the offline consumer fixture matched, as it did on the live consumer fixture. Both renders were run locally on 2026-12-08 (flux 2.10.1 `build kustomization --recursive --local-sources --dry-run` against flate 0.8.2 `build`):
   - **Live consumer fixture**: flux 130 objects, flate 240. Every non-Secret, non-CRD object flux rendered was in flate's output (0 missing). The other 127 are HelmRelease output. Secrets and CRDs were missing only because of flate's default skip list.
   - **Offline consumer fixture** (Kubernetes 1.29.4): flux 95 objects, flate 172 with `--skip-kinds=` empty. 0 objects only in flux, apart from an empty document in flux's output. The 95 shared objects have identical content, excluding Secret data. The 77 extra objects are HelmRelease output (73 labelled by the helm-controller, 4 more are cert-manager Helm hooks).
   - **Input requirement.** Without help, flate exits 1 on the offline consumer fixture: `Secret flux-system/cluster-config not found`, and the `components` Kustomization is blocked, because that Secret is SOPS-encrypted and flate treats SOPS-encrypted keys as missing (flate `README.md:71`). With a supplied placeholder Secret (`--supply`), the render matches. fluxplan therefore generates placeholder inputs (below). Objects built from a placeholder carry the value `placeholder` and the report says so.
@@ -207,7 +207,7 @@ All seven fixes from the [security review of 2026-12-08](security-review/2026-12
 
 ### Decisions on the ground-truth and contrarian findings (project, 2026-12-08)
 
-- **D1. flate only, no flux binary.** Decided, on the condition that a side-by-side render on offline consumer fixture matches. It matched, with one input requirement (see "Rendering and engines", "Renderer decision"). Reports: [ground-truth](ground-truth/2026-12-08-fluxplan.md), [contrarian](contrarian/2026-12-08-fluxplan.md).
+- **D1. flate only, no flux binary.** Decided, on the condition that a side-by-side render on the offline consumer fixture matches. It matched, with one input requirement (see "Rendering and engines", "Renderer decision"). Reports: [ground-truth](ground-truth/2026-12-08-fluxplan.md), [contrarian](contrarian/2026-12-08-fluxplan.md).
 - **D2a. Secrets from flate.** Secrets are compared from the flate render, run with `--skip-kinds=CustomResourceDefinition`, reduced to identity plus a hash. See "Secrets are listed by name and action only". (Superseded by D3a: `changed` detection and the keyed HMAC are dropped.)
 - **D2b. Sandbox field list.** The sandbox check lists the full set of fields it checks. See "Render sandbox against file escapes". (Superseded by D3c: the checker is optional and later.)
 - **D2c. Comment limit in UTF-8 bytes.** See "Report and comment", "Size".
