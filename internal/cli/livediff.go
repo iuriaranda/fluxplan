@@ -16,6 +16,7 @@ import (
 	"github.com/iuriaranda/fluxplan/internal/cluster"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 const (
@@ -268,10 +269,11 @@ type liveOutcome struct {
 }
 
 type liveJob struct {
-	obj     *unstructured.Unstructured
-	owner   owner
-	current *unstructured.Unstructured
-	getErr  error
+	obj        *unstructured.Unstructured
+	owner      owner
+	current    *unstructured.Unstructured
+	getErr     error
+	missingCRD bool
 }
 
 func (j *liveJob) manager() string {
@@ -309,7 +311,7 @@ func forEach(n int, fn func(i int)) {
 // render does not set, so a field the chart removed stays live and shows as
 // unchanged. Those rows are marked approximate, and so are those of a release
 // whose method cannot be determined.
-func liveChanges(ctx context.Context, api liveAPI, rendered []*unstructured.Unstructured) ([]change, []change, liveDiffReport) {
+func liveChanges(ctx context.Context, api liveAPI, rendered []*unstructured.Unstructured, missing map[schema.GroupVersionKind]bool) ([]change, []change, liveDiffReport) {
 	var info liveDiffReport
 	var jobs []*liveJob
 	for _, obj := range rendered {
@@ -342,6 +344,7 @@ func liveChanges(ctx context.Context, api liveAPI, rendered []*unstructured.Unst
 	forEach(len(jobs), func(i int) {
 		job := jobs[i]
 		job.current, job.getErr = api.Get(ctx, withoutStatus(job.obj))
+		job.missingCRD = errors.Is(job.getErr, cluster.ErrNoSuchKind) && missing[job.obj.GroupVersionKind()]
 	})
 
 	type releaseKey struct{ namespace, name string }
@@ -442,7 +445,11 @@ func compareLive(ctx context.Context, api liveAPI, job *liveJob) liveOutcome {
 
 	current, err := job.current, job.getErr
 	if err != nil && !cluster.IsNotFound(err) {
-		return fail(err)
+		outcome := fail(err)
+		if job.missingCRD {
+			outcome.failure.Reason = "the CRD is not installed"
+		}
+		return outcome
 	}
 	if err == nil && job.owner.Kind != "HelmRelease" && fluxMarkers(job.obj).ssa == "IfNotPresent" {
 		return liveOutcome{notApplied: true}
@@ -476,6 +483,9 @@ func compareLive(ctx context.Context, api liveAPI, job *liveJob) liveOutcome {
 	}
 
 	before, after := withoutStatus(current).Object, withoutStatus(result).Object
+	if job.owner.Kind == "Kustomization" && fluxMarkers(apply).ssa != "Merge" && fluxMarkers(current).ssa != "Merge" {
+		after = reclaimedComparison(current, apply, after)
+	}
 	if isWorkload(row) {
 		row.workload = &workloadPair{cloneObject(before), cloneObject(after)}
 	}
@@ -566,7 +576,11 @@ func applyLiveDiff(api liveAPI, binary, path string, restrictEgress bool, env, s
 	}
 	ctx, cancel := context.WithTimeout(runContext(), liveDiffTimeout)
 	defer cancel()
-	rows, rolloutOnly, info := liveChanges(ctx, api, rendered)
+	var missing map[schema.GroupVersionKind]bool
+	if r.Validation != nil && r.Validation.ClusterSchemas != nil {
+		missing = r.Validation.ClusterSchemas.missingCRDs
+	}
+	rows, rolloutOnly, info := liveChanges(ctx, api, rendered, missing)
 	if offlineRows {
 		keepOfflineRows(r, rendered)
 	}

@@ -532,10 +532,12 @@ dry run, is listed with a fixed reason and sets `status` to `partial`. The CI
 identity needs `create` and `patch` for the kinds that it compares, and `list`
 for Kustomizations and HelmReleases. The transport guard still allows only reads and dry-run applies.
 
-Known gap: when kustomize-controller applies, it also takes over fields that
-`kubectl` and `before-first-apply` own, so it reverts a change made with
-`kubectl edit`. The forced dry run does not do that, so such drift can stay
-hidden in the diff (tracked in iuriaranda/fluxplan#79).
+For Kustomization objects, the live diff uses managed field ownership to show
+undeclared fields Flux would remove after taking them over from `kubectl`
+(Apply or Update), `before-first-apply` (Update), or kustomize-controller's
+own Update entries. It makes this comparison locally. Fields another controller
+still owns are retained. When the recorded ownership cannot be interpreted
+with the available schema, the report uses the server's dry-run result.
 
 `changes.json` includes `live.status` and `live.reason`. When
 `GITHUB_OUTPUT` is set, fluxplan also appends `live-status` and

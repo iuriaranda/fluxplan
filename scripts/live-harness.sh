@@ -156,6 +156,7 @@ seed() {
   kubectl --kubeconfig "$admin" apply --server-side --field-manager=helm-controller -f "$testdata/helm/ssa.yaml"
   kubectl --kubeconfig "$admin" apply --field-manager=helm-controller -f "$testdata/helm/csa.yaml"
   kubectl --kubeconfig "$admin" apply --server-side --field-manager=other-tool -f "$testdata/helm/unknown.yaml"
+  kubectl --kubeconfig "$admin" apply --server-side --field-manager=kubectl -f "$testdata/kubectl-drift.yaml"
   echo "main@sha1:$sha" > "$work/base-revision"
 }
 
