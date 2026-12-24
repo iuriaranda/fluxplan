@@ -17,9 +17,10 @@ to check a checkout. Run `./fluxplan version` to print the version.
 
 ## GitHub Actions
 
-Pin the action to the full commit that contains `action.yml`.
-The v0.1.0 tag contains the image source but predates the action.
-Let Renovate track the action commit pin in each caller.
+The action runs the signed v0.2.0 image. Pin a revision whose `action.yml`
+contains the image digest shown below. The examples use `v0.2.1`, the
+release tag for this action pin, which will be created after the change
+lands on `main`.
 
 The GitOps tree is assumed to start at the repository root.
 Set the action's `path` input when it lives in a subdirectory.
@@ -65,8 +66,7 @@ jobs:
           mkdir -p "$dir"
           test -n "$CONFIG"
           printf '%s' "$CONFIG" > "$dir/config"
-      # f808d8c adds the signed container action (PR #114).
-      - uses: iuriaranda/fluxplan@f808d8c6fd029476a5debd4ba22c465db97d8ada
+      - uses: iuriaranda/fluxplan@v0.2.1
         id: plan
         with:
           base: ${{ github.event.pull_request.base.sha }}
@@ -116,8 +116,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      # f808d8c adds the signed container action (PR #114).
-      - uses: iuriaranda/fluxplan@f808d8c6fd029476a5debd4ba22c465db97d8ada
+      - uses: iuriaranda/fluxplan@v0.2.1
         id: plan
         with:
           base: ${{ github.event.pull_request.base.sha }}
@@ -164,13 +163,13 @@ adopting or updating the pin.
 
 ```sh
 image=ghcr.io/iuriaranda/fluxplan
-digest=9e3c9271187bc3d668b4936249ed741
-digest=${digest}92483b7b69239975401c55104919ae63e
+digest=9ee2182e7e0c860898736756799e2ce4
+digest=${digest}ae7b9cfc306003afdb02e9d5a8c3989d
 repo=https://github.com/iuriaranda/fluxplan
 workflow=$repo/.github/workflows/release.yml
 issuer=https://token.actions.githubusercontent.com
 cosign verify \
-  --certificate-identity "$workflow@refs/tags/v0.1.0" \
+  --certificate-identity "$workflow@refs/tags/v0.2.0" \
   --certificate-oidc-issuer "$issuer" \
   "$image@sha256:$digest"
 ```
@@ -212,7 +211,7 @@ The [live harness](docs/live-harness.md) exercises this separately in
 kind.
 fluxplan itself never probes with a persistent write.
 
-[action-pin]: https://github.com/iuriaranda/fluxplan/blob/f808d8c6fd029476a5debd4ba22c465db97d8ada/action.yml
+[action-pin]: https://github.com/iuriaranda/fluxplan/blob/v0.2.1/action.yml
 [identity]: test/live/testdata/identity.yaml
 
 ## Install a release binary
