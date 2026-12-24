@@ -4,7 +4,7 @@
 **Gate:** No critical or high finding is open. One new low (SR-13) is open with a proposed fix that is not applied.
 **Previous reviews:** [2026-12-08-fluxplan.md](2026-12-08-fluxplan.md) (MITIGATE), [revision 2](2026-12-08-fluxplan-revision.md) (PASS), [revision 3](2026-12-08-fluxplan-revision-3.md) (PASS; SR-10 medium, SR-11 low, SR-12 low open).
 **PRD revision reviewed:** `16589e0` (Secrets: created and deleted only; SR-11 fix; canary suite primary).
-**Clones:** home-operations/flate@618e44b (v0.8.2), kustomize-controller@9ed68b7, helm-controller@1146382, kubernetes-sigs/kustomize@168971a, offline consumer fixture (shallow clone), live consumer fixture (shallow clone). Runtime checks used flate 0.8.2 on throwaway fixtures, local only.
+**Clones:** home-operations/flate@618e44b (v0.8.2), kustomize-controller@9ed68b7, helm-controller@1146382, kubernetes-sigs/kustomize@168971a, the offline consumer fixture (shallow clone), the live consumer fixture (shallow clone). Runtime checks used flate 0.8.2 on throwaway fixtures, local only.
 
 ## Summary
 
@@ -17,7 +17,7 @@ Revision 4 removes the reason for two of the three new findings from revision 3.
 | PR content → flate | kustomize paths, symlinks, generator files, patches, source URLs | files readable by the job, network reach | flate tree confinement; escape-test canary suite on every flate bump; `--restrict-egress`; scrubbed environment | flate `internal/engine/tree/tree.go:18`. Canary run of 2026-12-08: 7 forms blocked, no leak. Plugins off: `internal/engine/kustomize/krusty/build.go:38` |
 | flate → fluxplan pipe (identity call) | whole Secret documents | Secret values | reduce while streaming to kind, namespace, name, owner | `flate build --only-kinds=Secret -o json` includes `stringData` values (fixture, 2 canary matches). See SR-13 |
 | flate → disk | render cache | Secret values | no `--cache-dir`; `FLATE_CACHE_DIR` removed from child environment; cache removed at exit | flate default has no cache directory: no `flate` cache dir found after runs; `--cache-dir` is empty by default (`flate build --help`) |
-| fluxplan → placeholder file | key names from a tree Secret document | file structure of `--supply` | YAML encoder; key pattern `[A-Za-z_][A-Za-z0-9_]*`; outside the tree; removed at exit | offline consumer fixture `cluster-config` keys all match the pattern |
+| fluxplan → placeholder file | key names from a tree Secret document | file structure of `--supply` | YAML encoder; key pattern `[A-Za-z_][A-Za-z0-9_]*`; outside the tree; removed at exit | The offline consumer fixture `cluster-config` keys all match the pattern |
 | fluxplan → live cluster | dry-run apply; inventory reads | cluster state | SR-2 dry-run-only wrapper; caller RBAC and admission policy | inventory lists object references only, `kustomize-controller/api/v1/inventory_types.go:27-33` (`<namespace>_<name>_<group>_<kind>`), helm-controller `api/v2/inventory_types.go:37-40` |
 | fluxplan → public outputs | comment, artifact, JSON, logs | Secret values, PR text | identity and action only; SR-4, SR-5 | `flate diff` with default skip list contains no Secret canary (revision 3 test) |
 | live → offline fallback | mode decision | completeness | warning, `live-status`, live-consumer workflow fails on `fallback` | unchanged |

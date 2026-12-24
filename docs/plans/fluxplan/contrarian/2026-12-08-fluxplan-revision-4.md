@@ -22,7 +22,7 @@ Unchanged: no existing tool gives one report with live diff, capacity and rollou
 | --- | --- | --- | --- |
 | Secret identities (created/deleted) | Extra `flate build --only-kinds=Secret` run for base and head, streamed and reduced to identity | In live mode, the Flux inventories list applied objects by identity, including Secrets (kustomize-controller `api/v1/inventory_types.go:27-33`), and the head render already exists. For offline mode, the base-branch comparison needs the base render | Partly. The extra run is needed for the offline base and head comparison. In live mode, inventory plus head identity still needs the head identity. A scan of the Git tree for `kind: Secret` would miss chart-generated Secrets, so it is not equivalent |
 | File escapes | Canary suite in CI on every flate bump | none cheaper | yes |
-| Placeholder inputs | Generated `--supply` file | none cheaper; offline consumer fixture needs it | yes |
+| Placeholder inputs | Generated `--supply` file | none cheaper; the offline consumer fixture needs it | yes |
 
 The extra identity run is small: one more flate process per side, and its output is filtered by flate to Secret documents. It is justified by the requirement to list created and deleted Secrets, including those a chart generates.
 
@@ -35,7 +35,7 @@ The extra identity run is small: one more flate process per side, and its output
 | Escape-test canary suite | D3c | justified |
 | Custom sandbox checker | optional, later | not in first slices |
 | Secret identity run | D3a | justified, with SR-13 residual |
-| Placeholder `--supply` generator | offline consumer fixture | justified; key pattern too strict (GT-48) |
+| Placeholder `--supply` generator | the offline consumer fixture | justified; key pattern too strict (GT-48) |
 | Native live diff, validation, capacity, rollout analysis, fallback modes | goals | justified |
 
 ## 4. Simulated reviewer objection

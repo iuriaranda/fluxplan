@@ -2,7 +2,7 @@
 
 **Verdict:** SIMPLIFY
 **Plan:** [PRD.md](../PRD.md) at `1a12af0`. Previous review: [2026-12-08-fluxplan.md](2026-12-08-fluxplan.md) (SIMPLIFY: drop the flux binary). Inputs: [ground-truth, revision 3](../ground-truth/2026-12-08-fluxplan-revision-3.md), [security review, revision 3](../security-review/2026-12-08-fluxplan-revision-3.md) (PASS, SR-10 to SR-12 open).
-**Method:** necessity re-derived from the clones, konflate (`c7ab2b3`) and local renders of live consumer fixture and offline consumer fixture. No PRD change is applied.
+**Method:** necessity re-derived from the clones, konflate (`c7ab2b3`) and local renders of the live consumer fixture and the offline consumer fixture. No PRD change is applied.
 
 ## What the previous SIMPLIFY asked for, and what happened
 
@@ -18,7 +18,7 @@ Unchanged: no existing tool gives one report with live diff, capacity and rollou
 | --- | --- | --- | --- |
 | Escape control | Own sandbox check: copy the tree, parse every kustomization and component, check about 20 file-reference fields, resolve symlinks, reject unknown fields, with a unit test over the kustomize type (SR-1, SR-8) | flate's own confinement (flate `internal/engine/tree/tree.go:18`) plus a canary suite in fluxplan CI that runs on every flate version bump (Renovate PR) and fails if any of the 7 escape forms leaks | No. The goal does not name it. flate blocked all 7 forms on 2026-12-08, and a canary suite catches a regression at the one moment flate changes |
 | Secret `changed` | Render Secrets, reduce to identity plus keyed HMAC, compare base and head (D2a) | List Secrets by identity with `created` and `deleted` only, from presence in the render and the inventory; no plain Secret values ever read | Marginal. See below |
-| Placeholder inputs | Generate a `--supply` file from tree Secret keys | None cheaper. offline consumer fixture needs it | Yes |
+| Placeholder inputs | Generate a `--supply` file from tree Secret keys | None cheaper. The offline consumer fixture needs it | Yes |
 
 **The sandbox.** The PRD's reason is that "the escape rules belong to a third-party binary". That is a reason to test the binary, not to re-implement its checks. The static checker needs a field list that must follow kustomize releases (the PRD adds a test to catch drift), and it still covers only what its parser knows. Two points favour keeping something: kustomize's own load restrictor is off in flate (`internal/engine/kustomize/krusty/build.go:37`, `LoadRestrictionsNone`), so flate's tree filesystem is the only barrier; and a standalone user may bring a different flate. The first is answered by the canary suite. The second concerns manual runs on the user's own checkout, which is not the CI threat. The project asked for the field list in D2b, so this is a project decision to keep or drop.
 
@@ -37,7 +37,7 @@ What it costs: the plain Secret values enter fluxplan's memory, which produced t
 | One renderer (flate) | D1 with measured parity | justified (was the first SIMPLIFY) |
 | Static sandbox checker (about 20 fields, unknown-field rejection, drift test) | Third-party escape rules; second layer | **weak**: flate blocks all 7 forms; a canary suite covers regressions |
 | Secret reduction with keyed HMAC | D2a | weak for the benefit (see above), and the source of SR-10 and SR-12 |
-| Placeholder `--supply` generator | Needed for offline consumer fixture | justified, with SR-11 hardening open |
+| Placeholder `--supply` generator | Needed for the offline consumer fixture | justified, with SR-11 hardening open |
 | Native live diff (client-go server-side dry-run) | Per-owner apply semantics, structured records | justified |
 | kubeconform library, CRD-to-JSON-Schema conversion in live mode, pinned catalog offline | Goal item 1 | justified |
 | Capacity and rollout analysis | Goal items 3 and 4 | justified |

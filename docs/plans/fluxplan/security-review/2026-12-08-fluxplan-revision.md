@@ -3,7 +3,7 @@
 **Verdict:** PASS
 **Gate:** No critical or high finding is open. Issues are still not published: ground-truth and contrarian run next, per the plan workflow.
 **Previous review:** [2026-12-08-fluxplan.md](2026-12-08-fluxplan.md) (MITIGATE, SR-1 to SR-7 open). The project decided on 2026-12-08 at 02:06 to apply all seven fixes as written.
-**Clones:** predecessor reference-actions (shallow clone) (reference), home-operations/flate@618e44b (v0.8.2), fluxcd/flux2@23dcfe9 (v2.10.1), fluxcd/pkg@3a999db, helm-controller (default branch, shallow), live consumer fixture (shallow clone).
+**Clones:** predecessor reference-actions (shallow clone) (reference), home-operations/flate@618e44b (v0.8.2), fluxcd/flux2@23dcfe9 (v2.10.1), fluxcd/pkg@3a999db, helm-controller (default branch, shallow), the live consumer fixture (shallow clone).
 
 ## Summary
 
