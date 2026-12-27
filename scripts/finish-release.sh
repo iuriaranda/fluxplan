@@ -28,13 +28,24 @@ jq -e --arg head "$head" '
   [ .[][] | select(.user.login == "iuriaranda" and .state != "COMMENTED" and .state != "PENDING") ]
   | last | .state == "APPROVED" and .commit_id == $head' <<< "$reviews" >/dev/null
 
-# Select the CI workflow for this PR and exact revision, including its container jobs.
-ci_state() {
-  gh api --method GET "$api/actions/workflows/ci.yml/runs" -f event=pull_request \
-    -f head_sha="$1" -f branch="$branch" --jq \
-    ".workflow_runs | map(select(any(.pull_requests[]; .number == $PR))) | first | .conclusion // \"pending\""
+# GitHub can take a few seconds to register runs after the bot's push.
+check_ci() {
+  local sha=$1 mode=$2 state workflow
+  for workflow in ci.yml live.yml; do
+    while true; do
+      test "$(gh api "$api/pulls/$PR" --jq .head.sha)" = "$sha" || return 1
+      state=$(gh api --method GET "$api/actions/workflows/$workflow/runs" -f event=pull_request \
+        -f head_sha="$sha" -f branch="$branch" --jq \
+        ".workflow_runs | map(select(any(.pull_requests[]; .number == $PR))) | first | .conclusion // \"pending\"") || return 1
+      case "$state" in
+        success) break ;;
+        pending) [[ "$mode" == wait ]] || return 1; sleep 15 ;;
+        *) echo "$workflow concluded with $state" >&2; return 1 ;;
+      esac
+    done
+  done
 }
-test "$(ci_state "$head")" = success
+check_ci "$head" now
 test -z "$(git ls-remote origin "refs/tags/$version")"
 test "$(bash scripts/image-digest.sh "$IMAGE:$version-rc.1")" = "$digest"
 cosign verify --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release-candidate.yml@refs/heads/main" \
@@ -59,14 +70,7 @@ if [[ "$head" == "$candidate" ]]; then
   git push origin "HEAD:refs/heads/$branch"
 fi
 
-while true; do
-  test "$(gh api "$api/pulls/$PR" --jq .head.sha)" = "$head"
-  case "$(ci_state "$head")" in
-    success) break ;;
-    pending) sleep 15 ;;
-    *) exit 1 ;;
-  esac
-done
+check_ci "$head" wait
 test "$(gh api "$api/git/ref/heads/main" --jq .object.sha)" = "$base"
 merge=$(gh api --method PUT "$api/pulls/$PR/merge" -f merge_method=squash \
   -f sha="$head" -f commit_title="chore(release): $version" --jq 'select(.merged) | .sha')

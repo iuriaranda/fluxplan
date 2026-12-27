@@ -20,7 +20,7 @@ def update(root, version, digest, check=False):
     readme = root / "README.md"
     pin = replace(action.read_text(), r"(?<=^  # renovate: datasource=docker currentValue=)v\S+$", version)
     pin = replace(pin, r"(?<=^  image: docker://ghcr\.io/iuriaranda/fluxplan@)sha256:[0-9a-f]{64}$", digest)
-    doc = readme.read_text().replace("Pin the action to the full commit that contains \x60action.yml\x60.\n"
+    doc = readme.read_text().replace("Pin the action to the full commit that contains `action.yml`.\n"
                                      "The v0.1.0 tag contains the image source but predates the action.\n"
                                      "Let Renovate track the action commit pin in each caller.",
                                      "The release tag points to the commit that pins its signed image.")
