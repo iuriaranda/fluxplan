@@ -44,18 +44,34 @@ tree=$(git write-tree)
 test "$(git rev-parse "$head^{tree}")" = "$tree"
 git restore --source=HEAD --staged --worktree action.yml README.md
 test "$(gh api "$api/pulls/$PR" --jq .head.sha)" = "$head"
+test "$(gh api "$api/git/ref/heads/main" --jq .object.sha)" = "$base"
+TAG=$version bash scripts/release-feedback.sh started
+stage="image promotion"
+report_failure() {
+  status=$?
+  if (( status != 0 )); then
+    TAG=$version bash scripts/release-feedback.sh failed "$stage"
+  fi
+  exit "$status"
+}
+trap report_failure EXIT
+
 docker buildx imagetools create --tag "$IMAGE:$version" "$IMAGE@$digest"
 test "$(bash scripts/image-digest.sh "$IMAGE:$version")" = "$digest"
 
+stage="squash merge"
 test "$(gh api "$api/git/ref/heads/main" --jq .object.sha)" = "$base"
 merge=$(gh api --method PUT "$api/pulls/$PR/merge" -f merge_method=squash \
   -f sha="$head" -f commit_title="chore(release): $version" --jq 'select(.merged) | .sha')
 test -n "$merge"
+stage="merge verification"
 git fetch --no-tags origin main
 git merge-base --is-ancestor "$merge" FETCH_HEAD
 test "$(git rev-parse "$merge^{tree}")" = "$tree"
 git switch --detach "$merge"
 test "$(bash scripts/image-digest.sh "$IMAGE:$version")" = "$digest"
 python3 scripts/release-pin.py check "$version" "$digest"
+stage="version tagging"
 git push origin "$merge:refs/tags/$version"
+stage="release workflow dispatch"
 gh workflow run release.yml --ref "refs/tags/$version"
