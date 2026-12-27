@@ -195,3 +195,26 @@ func TestTagChecksPinBeforeSigningExistingDigest(t *testing.T) {
 	require.Greater(t, sign, check)
 	require.Greater(t, strings.Index(body, "scripts/check-action-digest.py"), sign)
 }
+
+func TestReleaseFeedbackOrder(t *testing.T) {
+	finish, err := os.ReadFile(filepath.Join("..", "..", "scripts", "finish-release.sh"))
+	require.NoError(t, err)
+	start := strings.Index(string(finish), "bash scripts/release-feedback.sh started")
+	require.GreaterOrEqual(t, start, 0)
+	require.Greater(t, strings.Index(string(finish), "docker buildx imagetools create"), start)
+	require.Greater(t, strings.Index(string(finish), `"$api/pulls/$PR/merge"`), start)
+
+	job := loadReleaseJobs(t, "release.yml")["publish"]
+	require.Equal(t, "write", job.Permissions["pull-requests"])
+	create, update := -1, -1
+	for i, step := range job.Steps {
+		if strings.Contains(step.Run, "scripts/release-publish.sh") {
+			create = i
+		}
+		if strings.Contains(step.Run, "scripts/release-feedback.sh published") {
+			update = i
+		}
+	}
+	require.GreaterOrEqual(t, create, 0)
+	require.Greater(t, update, create)
+}
