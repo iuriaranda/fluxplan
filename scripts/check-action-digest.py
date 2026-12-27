@@ -21,12 +21,14 @@ if (not release or runs["using"] != "docker" or runs["image"] != "docker://" + i
     sys.exit("Expected a digest-pinned fluxplan release in action.yml")
 identity = "https://github.com/iuriaranda/fluxplan/.github/workflows/release.yml@refs/tags/"
 identity += release[1]
-if args.release_branch == "release-" + release[1]:
+if args.release_branch:
+    if args.release_branch != "release-" + release[1]:
+        sys.exit("Release branch does not match the action version")
     repository, digest = image.split("@")
-    for tag in (release[1], release[1] + "-rc.1"):
-        actual = subprocess.check_output(["bash", "scripts/image-digest.sh", repository + ":" + tag], text=True)
-        if actual.strip() != digest:
-            sys.exit("Release tag does not match the action digest")
+    candidate = repository + ":" + release[1] + "-rc.1"
+    actual = subprocess.check_output(["bash", "scripts/image-digest.sh", candidate], text=True)
+    if actual.strip() != digest:
+        sys.exit("Release candidate does not match the action digest")
     identity = "https://github.com/iuriaranda/fluxplan/.github/workflows/release-candidate.yml@refs/heads/main"
 os.execvp("cosign", ["cosign", "verify", "--certificate-identity", identity,
                 "--certificate-oidc-issuer", "https://token.actions.githubusercontent.com", image])

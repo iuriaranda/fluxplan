@@ -40,7 +40,8 @@ jobs:
     needs: flate-escape
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
+      pull-requests: write
       packages: write
       id-token: write
       attestations: write
@@ -90,18 +91,18 @@ jobs:
           push-to-registry: true
           create-storage-record: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          token: ${{ secrets.RELEASE_BOT_TOKEN }}
       - name: Open the release pull request
         env:
-          GH_TOKEN: ${{ secrets.RELEASE_BOT_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           DIGEST: ${{ steps.publish.outputs.digest }}
         run: |
           git switch -c "release-$VERSION"
           git config user.name "Release bot"
           git config user.email "release-bot@users.noreply.github.com"
-          git commit --allow-empty -m "chore(release): prepare $VERSION" -m "Candidate: $DIGEST"
+          python3 scripts/release-pin.py write "$VERSION" "$DIGEST"
+          git add action.yml README.md
+          git commit -m "chore(release): prepare $VERSION" -m "Candidate: $DIGEST"
           test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
           git push origin "HEAD:refs/heads/release-$VERSION"
           gh pr create --base main --head "release-$VERSION" --title "chore(release): $VERSION" \
-            --body "Tested candidate: \`$IMAGE:$VERSION-rc.1@$DIGEST\`. Approve this head and comment \`/release\` to publish."
+            --body "Tested candidate: \`$IMAGE:$VERSION-rc.1@$DIGEST\`. Approve the workflow runs, wait for CI to pass, then approve this head and comment \`/release\` to publish."
