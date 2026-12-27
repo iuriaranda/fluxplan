@@ -532,6 +532,39 @@ func (f *schemaFetcher) prepareSchemas(kind, apiVersion, k8sVersion string) erro
 	return nil
 }
 
+// resourceSchema returns the first loaded schema document for kind, or nil
+// when no location has one. prepareSchemas must already have run.
+func (f *schemaFetcher) resourceSchema(kind, apiVersion, k8sVersion string) map[string]any {
+	data := schemaTemplateDataFor(kind, apiVersion, k8sVersion)
+	for i, source := range f.sources {
+		location, err := expandSchemaTemplate(source.tmpl, data)
+		if err != nil {
+			continue
+		}
+		doc := schemaDoc{source: i}
+		if source.remote {
+			u, err := url.Parse(location)
+			if err != nil || !withinPrefix(source.prefix, u) {
+				continue
+			}
+			doc.url = u.String()
+		} else {
+			abs, err := filepath.Abs(location)
+			if err != nil || !withinDir(source.root, abs) {
+				continue
+			}
+			doc.url = abs
+		}
+		cached, ok := f.files[doc.url]
+		if !ok || !cached.found {
+			continue
+		}
+		schema, _ := cached.doc.(map[string]any)
+		return schema
+	}
+	return nil
+}
+
 var errSchemaDownload = errors.New("schemas could not be downloaded")
 
 var errSchemaLimit = errors.New("schema download limit exceeded")

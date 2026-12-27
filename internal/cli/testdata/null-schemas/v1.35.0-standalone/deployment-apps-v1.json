@@ -1,0 +1,81 @@
+{
+  "type": "object",
+  "properties": {
+    "apiVersion": {"type": "string"},
+    "kind": {"type": "string"},
+    "metadata": {
+      "type": "object",
+      "properties": {
+        "name": {"type": "string"},
+        "namespace": {"type": "string"},
+        "annotations": {
+          "type": "object",
+          "additionalProperties": {"type": "string"}
+        }
+      }
+    },
+    "spec": {
+      "type": "object",
+      "required": ["selector", "template"],
+      "properties": {
+        "selector": {"type": "object"},
+        "template": {
+          "type": "object",
+          "properties": {
+            "spec": {
+              "type": "object",
+              "required": ["containers"],
+              "properties": {
+                "hostname": {"type": "string"},
+                "containers": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["name"],
+                    "properties": {
+                      "name": {"type": "string"},
+                      "image": {"type": "string"},
+                      "env": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "required": ["name"],
+                          "properties": {
+                            "name": {"type": "string"},
+                            "value": {"type": "string"}
+                          }
+                        }
+                      },
+                      "livenessProbe": {
+                        "type": "object",
+                        "properties": {
+                          "httpGet": {
+                            "type": "object",
+                            "properties": {
+                              "path": {"type": "string"},
+                              "port": {},
+                              "httpHeaders": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "name": {"type": "string"},
+                                    "value": {"type": "string"}
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

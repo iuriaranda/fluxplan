@@ -26,6 +26,7 @@ type openAPIValidation struct {
 type openAPIGroup struct {
 	compiler *jsonschema.Compiler
 	kinds    map[string]string
+	schemas  map[string]any
 }
 
 var errInvalidOpenAPI = errors.New("the cluster returned an invalid OpenAPI document")
@@ -94,6 +95,7 @@ func (v *openAPIValidation) schema(group, version, kind string) (*jsonschema.Sch
 				}
 			}
 		}
+		g.schemas = definitions
 		// Keep the component tree intact so fragment references (including recursive
 		// ones) resolve in the same document without an external schema loader.
 		root := map[string]any{"$schema": crdSchemaDraft, "components": map[string]any{"schemas": definitions}}
@@ -139,7 +141,7 @@ func (r *validationReport) validateLiveSchema(openAPI *openAPIValidation, kind, 
 			return false
 		}
 		if schema != nil {
-			r.validateOpenAPIObject(schema, doc, raw)
+			r.validateOpenAPIObject(schema, openAPI.kindSchema(group, version, kind), openAPI.kindDefinitions(group, version), doc, raw)
 			return true
 		}
 		if r.ClusterSchemas.Unavailable != "" {
@@ -151,7 +153,36 @@ func (r *validationReport) validateLiveSchema(openAPI *openAPIValidation, kind, 
 	return true
 }
 
-func (r *validationReport) validateOpenAPIObject(schema *jsonschema.Schema, doc *yaml.Node, raw []byte) {
+func (v *openAPIValidation) group(group, version string) *openAPIGroup {
+	path := "api/" + version
+	if group != "" {
+		path = "apis/" + group + "/" + version
+	}
+	return v.groups[path]
+}
+
+func (v *openAPIValidation) kindSchema(group, version, kind string) map[string]any {
+	g := v.group(group, version)
+	if g == nil {
+		return nil
+	}
+	name, ok := g.kinds[kind]
+	if !ok {
+		return nil
+	}
+	schema, _ := g.schemas[name].(map[string]any)
+	return schema
+}
+
+func (v *openAPIValidation) kindDefinitions(group, version string) map[string]any {
+	g := v.group(group, version)
+	if g == nil {
+		return nil
+	}
+	return g.schemas
+}
+
+func (r *validationReport) validateOpenAPIObject(schema *jsonschema.Schema, rawSchema map[string]any, defs map[string]any, doc *yaml.Node, raw []byte) {
 	data, err := kyaml.YAMLToJSON(raw)
 	if err != nil {
 		r.reject(doc, couldNotParse)
@@ -163,6 +194,7 @@ func (r *validationReport) validateOpenAPIObject(schema *jsonschema.Schema, doc 
 		return
 	}
 	r.Checked++
+	instance = rewriteOpenAPINulls(instance, rawSchema, defs)
 	if err := schema.Validate(instance); err != nil {
 		r.Invalid++
 		item := safeResourceIdentity(doc)

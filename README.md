@@ -289,6 +289,9 @@ renderer startup, or output error.
 
 After `flate test` passes, fluxplan validates the head's rendered manifests
 with kubeconform, with or without `--base`. Secret documents are skipped.
+An explicit null on a field whose schema does not allow null is treated as
+unset, matching Kubernetes. A null the schema marks nullable stays a null.
+A wrong non-null type is still invalid.
 Missing schemas are counted by group and kind without failing the run. Invalid
 resources or validation setup failures exit with code `1`; the rendered diff
 is still included when available. An invalid Kubernetes version is a usage
