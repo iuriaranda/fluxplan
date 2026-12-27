@@ -244,6 +244,9 @@ func (report *validationReport) validateNode(checker validator.Validator, fetche
 	if err := fetcher.prepareSchemas(kind, apiVersion, version); err != nil {
 		return err
 	}
+	if rewritten, ok := rewriteRenderedNulls(raw, fetcher.resourceSchema(kind, apiVersion, version)); ok {
+		raw = rewritten
+	}
 	for _, result := range checker.Validate("flate build", io.NopCloser(bytes.NewReader(raw))) {
 		if result.Status == validator.Error && len(result.ValidationErrors) == 0 && schemaLoadError(result.Err) {
 			return errSchemaDownload
