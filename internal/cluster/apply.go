@@ -55,6 +55,12 @@ func (c *Client) DryRunApply(ctx context.Context, obj *unstructured.Unstructured
 	})
 }
 
+// IsClusterScoped reports whether discovery confirms the resource is cluster-scoped.
+func (c *Client) IsClusterScoped(gvk schema.GroupVersionKind) bool {
+	resource, err := c.lookup(gvk)
+	return err == nil && !resource.Namespaced
+}
+
 func (c *Client) resourceFor(obj *unstructured.Unstructured) (dynamic.ResourceInterface, error) {
 	gvk := obj.GroupVersionKind()
 	dyn, err := c.dynamicClient()
