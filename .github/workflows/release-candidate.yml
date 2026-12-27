@@ -25,9 +25,26 @@ jobs:
       - env:
           VERSION: ${{ inputs.version }}
         run: |
-          [[ "$VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
-          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
-          test -z "$(git ls-remote origin "refs/tags/$VERSION" "refs/heads/release-$VERSION")"
+          if ! [[ "$VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Invalid version '$VERSION': expected vMAJOR.MINOR.PATCH, for example v0.3.0."
+            exit 1
+          fi
+          if ! main_sha=$(git ls-remote origin refs/heads/main | cut -f1) || [ -z "$main_sha" ]; then
+            echo "::error::Could not read the current commit of main from the remote."
+            exit 1
+          fi
+          if [ "$main_sha" != "$GITHUB_SHA" ]; then
+            echo "::error::main is no longer the commit this run started from. Run started from $GITHUB_SHA, but main is now $main_sha. Start the workflow again from the current main."
+            exit 1
+          fi
+          if [ -n "$(git ls-remote origin "refs/tags/$VERSION")" ]; then
+            echo "::error::The tag $VERSION already exists. Choose a new version."
+            exit 1
+          fi
+          if [ -n "$(git ls-remote origin "refs/heads/release-$VERSION")" ]; then
+            echo "::error::The release branch release-$VERSION already exists. Remove it or choose a new version."
+            exit 1
+          fi
 
   flate-escape:
     needs: validate
@@ -102,7 +119,26 @@ jobs:
           python3 scripts/release-pin.py write "$VERSION" "$DIGEST"
           git add action.yml README.md
           git commit -m "chore(release): prepare $VERSION" -m "Candidate: $DIGEST"
-          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
-          git push origin "HEAD:refs/heads/release-$VERSION"
-          gh pr create --base main --head "release-$VERSION" --title "chore(release): $VERSION" \
-            --body "Tested candidate: \`$IMAGE:$VERSION-rc.1@$DIGEST\`. Approve the workflow runs, wait for CI to pass, then approve this head and comment \`/release\` to publish."
+          if ! main_sha=$(git ls-remote origin refs/heads/main | cut -f1) || [ -z "$main_sha" ]; then
+            echo "::error::Could not read the current commit of main from the remote."
+            exit 1
+          fi
+          if [ "$main_sha" != "$GITHUB_SHA" ]; then
+            echo "::error::main moved while the candidate was built, so release-$VERSION was not pushed. Run started from $GITHUB_SHA, but main is now $main_sha. Start the workflow again from the current main."
+            exit 1
+          fi
+          if ! git push origin "HEAD:refs/heads/release-$VERSION"; then
+            echo "::error::Pushing the release branch release-$VERSION was rejected. The branch may already exist (for example from an earlier attempt) or the push was not permitted. See the git output above."
+            exit 1
+          fi
+          if ! pr_output=$(gh pr create --base main --head "release-$VERSION" --title "chore(release): $VERSION" \
+            --body "Tested candidate: \`$IMAGE:$VERSION-rc.1@$DIGEST\`. Approve the workflow runs, wait for CI to pass, then approve this head and comment \`/release\` to publish." 2>&1); then
+            echo "$pr_output"
+            if [[ "$pr_output" == *"not permitted to create or approve pull requests"* ]]; then
+              echo "::error::GitHub Actions is not permitted to create pull requests. Enable the repository setting \"Allow GitHub Actions to create and approve pull requests\" (Settings > Actions > General), then open a pull request from the already-pushed branch release-$VERSION to main."
+            else
+              echo "::error::gh pr create failed for branch release-$VERSION. See the output above. The branch was already pushed."
+            fi
+            exit 1
+          fi
+          echo "$pr_output"
