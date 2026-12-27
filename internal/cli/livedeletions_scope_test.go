@@ -354,8 +354,8 @@ func TestLiveDeletionsListAnObjectOnceWhenTwoInventoriesHoldIt(t *testing.T) {
 }
 
 func TestLiveDeletionsMatchResourceScope(t *testing.T) {
-	owner := object{"namespace": "flux-system", "name": "tailscale-config"}
-	const label = "Kustomization flux-system/tailscale-config"
+	owner := object{"namespace": "flux-system", "name": "example-apps"}
+	const label = "Kustomization flux-system/example-apps"
 	for _, rendered := range []bool{true, false} {
 		name := "removed Connector"
 		if rendered {
@@ -363,19 +363,19 @@ func TestLiveDeletionsMatchResourceScope(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			api := newFakeAPI(t, nil)
-			api.serveInventories(inventoryOf("Kustomization", "flux-system", "tailscale-config",
-				"_ts-home-cidr_tailscale.com_Connector", "tailscale_settings__ConfigMap",
+			api.serveInventories(inventoryOf("Kustomization", "flux-system", "example-apps",
+				"_example-connector_tailscale.com_Connector", "fixture_settings__ConfigMap",
 				"other_settings__ConfigMap", "_settings__ConfigMap"))
-			objects := []object{owned(owner, ldConfigMap("tailscale", "settings", "head"))}
+			objects := []object{owned(owner, ldConfigMap("fixture", "settings", "head"))}
 			want := []rowKey{
 				{"deleted", "ConfigMap", "other", "settings", "live", label},
 				{"deleted", "ConfigMap", "", "settings", "live", label},
 			}
 			if rendered {
 				objects = append(objects, owned(owner, object{"apiVersion": "tailscale.com/v1alpha1", "kind": "Connector",
-					"metadata": object{"namespace": "tailscale", "name": "ts-home-cidr"}}))
+					"metadata": object{"namespace": "fixture", "name": "example-connector"}}))
 			} else {
-				want = append(want, rowKey{"deleted", "Connector", "", "ts-home-cidr", "live", label})
+				want = append(want, rowKey{"deleted", "Connector", "", "example-connector", "live", label})
 			}
 			run := runLiveWith(t, api, liveOptions{rendered: objects})
 			require.Zero(t, run.code, run.stderr)
