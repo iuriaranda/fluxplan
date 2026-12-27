@@ -63,7 +63,7 @@ jobs:
           mkdir -p "$dir"
           test -n "$CONFIG"
           printf '%s' "$CONFIG" > "$dir/config"
-      - uses: iuriaranda/fluxplan@v0.3.0
+      - uses: iuriaranda/fluxplan@v0.4.0
         id: plan
         with:
           base: ${{ github.event.pull_request.base.sha }}
@@ -113,7 +113,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: iuriaranda/fluxplan@v0.3.0
+      - uses: iuriaranda/fluxplan@v0.4.0
         id: plan
         with:
           base: ${{ github.event.pull_request.base.sha }}
@@ -159,12 +159,12 @@ adopting or updating the pin.
 
 ```sh
 image=ghcr.io/iuriaranda/fluxplan
-digest=9f68722255fd764780f3e18347b010953714acd71a87f74c0d0dcbbfe48e67fa
+digest=43abeca6a26fc94afbb05e5995a18237614d75847ed7be41c6383c9b4e08dca0
 repo=https://github.com/iuriaranda/fluxplan
 workflow=$repo/.github/workflows/release.yml
 issuer=https://token.actions.githubusercontent.com
 cosign verify \
-  --certificate-identity "$workflow@refs/tags/v0.3.0" \
+  --certificate-identity "$workflow@refs/tags/v0.4.0" \
   --certificate-oidc-issuer "$issuer" \
   "$image@sha256:$digest"
 ```
@@ -206,7 +206,7 @@ The [live harness](docs/live-harness.md) exercises this separately in
 kind.
 fluxplan itself never probes with a persistent write.
 
-[action-pin]: https://github.com/iuriaranda/fluxplan/blob/v0.3.0/action.yml
+[action-pin]: https://github.com/iuriaranda/fluxplan/blob/v0.4.0/action.yml
 [identity]: test/live/testdata/identity.yaml
 
 ## Install a release binary
@@ -771,7 +771,7 @@ release workflow identity, then use the verified digest for the run.
 
 ```sh
 set -e
-tag=v0.3.0
+tag=v0.4.0
 image=ghcr.io/iuriaranda/fluxplan
 digest=$(crane digest "$image:$tag")
 cosign verify \
