@@ -37,6 +37,7 @@ var liveDiffTimeout = 5 * time.Minute
 
 // liveAPI is the part of the guarded cluster client that the live diff uses.
 type liveAPI interface {
+	IsClusterScoped(schema.GroupVersionKind) bool
 	Get(ctx context.Context, obj *unstructured.Unstructured) (*unstructured.Unstructured, error)
 	DryRunApply(ctx context.Context, obj *unstructured.Unstructured, manager string) (*unstructured.Unstructured, error)
 	Inventories(ctx context.Context) ([]cluster.Inventory, error)

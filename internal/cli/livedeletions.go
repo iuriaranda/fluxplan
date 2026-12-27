@@ -11,6 +11,7 @@ import (
 
 	"github.com/iuriaranda/fluxplan/internal/cluster"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 // headObject is the identity of a head object that the live render leaves out:
@@ -208,7 +209,7 @@ func apiVersionOf(ref cluster.ObjectRef) string {
 // Inventory entries carry identity and no content, so a deleted row has no
 // manifest. A Secret that the head adds and that no inventory lists is a
 // created row, by identity too.
-func deletionsFromInventories(inventories []cluster.Inventory, rendered []*unstructured.Unstructured, head []headObject, optOut optOutCheck) inventoryDeletions {
+func deletionsFromInventories(inventories []cluster.Inventory, rendered []*unstructured.Unstructured, head []headObject, isClusterScoped func(schema.GroupVersionKind) bool, optOut optOutCheck) inventoryDeletions {
 	inHead, owners := headIndex(rendered, head)
 	specs := headSpecs(rendered)
 
@@ -219,6 +220,18 @@ func deletionsFromInventories(inventories []cluster.Inventory, rendered []*unstr
 		byOwner[owner{Kind: inventory.Kind, Namespace: inventory.Namespace, Name: inventory.Name}] = inventory
 		for _, ref := range inventory.Objects {
 			listed[keyOf(ref.Group, ref.Kind, ref.Namespace, ref.Name)] = true
+		}
+	}
+	// Flux omits the namespace for cluster-scoped resources even when the
+	// manifest supplies one. Only consult discovery for candidate matches.
+	for _, obj := range rendered {
+		if obj.GetNamespace() == "" {
+			continue
+		}
+		gvk := obj.GroupVersionKind()
+		key := keyOf(gvk.Group, gvk.Kind, "", obj.GetName())
+		if listed[key] && isClusterScoped(gvk) {
+			inHead[key] = true
 		}
 	}
 	seen := map[objectKey]bool{}
@@ -346,7 +359,11 @@ func headIndex(rendered []*unstructured.Unstructured, head []headObject) (map[ob
 		}
 	}
 	for _, obj := range head {
-		inHead[keyOf(obj.group, obj.kind, obj.namespace, obj.name)] = true
+		namespace := obj.namespace
+		if obj.group == "apiextensions.k8s.io" && obj.kind == "CustomResourceDefinition" {
+			namespace = ""
+		}
+		inHead[keyOf(obj.group, obj.kind, namespace, obj.name)] = true
 		addOwner(secretOwner(obj.labels))
 	}
 	return inHead, owners
@@ -428,7 +445,7 @@ func readDeletions(ctx context.Context, api liveAPI, binary, path string, restri
 	if err != nil {
 		return unavailable("the head's Secrets and CRDs could not be listed: " + err.Error())
 	}
-	found := deletionsFromInventories(inventories, rendered, head, optOutLookup(ctx, api))
+	found := deletionsFromInventories(inventories, rendered, head, api.IsClusterScoped, optOutLookup(ctx, api))
 	r.Changes = append(r.Changes, found.rows...)
 	info.DeletionsFromInventories = true
 	info.DeletedRBAC, info.DeletedPolicy, info.Unreadable = found.rbac, found.policy, found.unreadable
