@@ -1,0 +1,108 @@
+name: Prepare release candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version (for example v0.3.0)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prepare-release-${{ inputs.version }}
+
+jobs:
+  validate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          [[ "$VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          test -z "$(git ls-remote origin "refs/tags/$VERSION" "refs/heads/release-$VERSION")"
+
+  flate-escape:
+    needs: validate
+    uses: ./.github/workflows/container.yml
+    with:
+      version: ${{ inputs.version }}
+      save-images: true
+
+  publish-image:
+    needs: flate-escape
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ inputs.version }}
+      IMAGE: ghcr.io/iuriaranda/fluxplan
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: image-*
+          path: images
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Log in to GHCR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Publish the tested images and tag the index
+        id: publish
+        run: |
+          set -euo pipefail
+          refs=()
+          for arch in amd64 arm64; do
+            docker load -i "images/image-$arch/image.tar"
+            ref="$IMAGE:build-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$arch"
+            docker tag fluxplan:tested "$ref"
+            docker push "$ref"
+            pushed_ref=$(docker inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$ref" | grep -m1 "^${IMAGE}@sha256:")
+            [[ "$pushed_ref" =~ ^${IMAGE}@sha256:[0-9a-f]{64}$ ]]
+            refs+=("$pushed_ref")
+          done
+          metadata="$RUNNER_TEMP/index-metadata.json"
+          docker buildx imagetools create --metadata-file "$metadata" --tag "$IMAGE:$VERSION-rc.1" "${refs[@]}"
+          digest=$(jq -er '."containerimage.descriptor".digest' "$metadata")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - name: Sign and verify the image index
+        env:
+          DIGEST: ${{ steps.publish.outputs.digest }}
+        run: |
+          cosign sign --yes "$IMAGE@$DIGEST"
+          cosign verify --certificate-identity "https://github.com/$GITHUB_WORKFLOW_REF" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com "$IMAGE@$DIGEST"
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.publish.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Open the release pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ steps.publish.outputs.digest }}
+        run: |
+          git switch -c "release-$VERSION"
+          git config user.name "Release bot"
+          git config user.email "release-bot@users.noreply.github.com"
+          python3 scripts/release-pin.py write "$VERSION" "$DIGEST"
+          git add action.yml README.md
+          git commit -m "chore(release): prepare $VERSION" -m "Candidate: $DIGEST"
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          git push origin "HEAD:refs/heads/release-$VERSION"
+          gh pr create --base main --head "release-$VERSION" --title "chore(release): $VERSION" \
+            --body "Tested candidate: \`$IMAGE:$VERSION-rc.1@$DIGEST\`. Approve the workflow runs, wait for CI to pass, then approve this head and comment \`/release\` to publish."

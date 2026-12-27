@@ -25,6 +25,7 @@ jobs:
       - run: go test -race -count=1 -tags live -run '^TestCheck' ./test/live
       - run: bash scripts/release-build_test.sh
       - run: bash scripts/check-tag-on-main_test.sh
+      - run: python3 scripts/release-pin_test.py
       - run: bash scripts/release-publish_test.sh
       - run: bash scripts/verify-checksums_test.sh
       - run: bash scripts/live-harness_test.sh
@@ -57,7 +58,21 @@ jobs:
           persist-credentials: false
       - run: bash scripts/check-action-digest_test.sh
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-      - run: python3 scripts/check-action-digest.py
+      - env:
+          RELEASE_BRANCH: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref || '' }}
+        run: |
+          if [[ "$RELEASE_BRANCH" == release-v* ]]; then
+            python3 scripts/check-action-digest.py --release-branch "$RELEASE_BRANCH"
+          elif [[ "$GITHUB_EVENT_NAME" == push && "$(git log -1 --format=%s)" == "chore(release): v"* ]]; then
+            # The squash push can arrive before the tag workflow signs the digest.
+            for attempt in {1..30}; do
+              python3 scripts/check-action-digest.py && exit 0
+              sleep 20
+            done
+            exit 1
+          else
+            python3 scripts/check-action-digest.py
+          fi
 
   action-fixture:
     needs: action-digest

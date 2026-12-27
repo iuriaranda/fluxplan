@@ -1,6 +1,7 @@
 name: Release
 
 on:
+  workflow_dispatch:
   push:
     tags:
       - 'v*'
@@ -10,6 +11,7 @@ permissions:
 
 jobs:
   build:
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -34,6 +36,7 @@ jobs:
           if-no-files-found: error
 
   check-main:
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -46,63 +49,27 @@ jobs:
           GITHUB_SHA: ${{ github.sha }}
         run: bash scripts/check-tag-on-main.sh
 
-  flate-escape:
-    uses: ./.github/workflows/container.yml
-    with:
-      version: ${{ github.ref_name }}
-      save-images: true
-
-  publish-image:
-    needs: [build, check-main, flate-escape]
+  sign-image:
+    needs: check-main
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
       id-token: write
-      attestations: write
-    env:
-      IMAGE: ghcr.io/iuriaranda/fluxplan
     steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          pattern: image-*
-          path: images
+          persist-credentials: false
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-      - name: Log in to GHCR
-        env:
+      - env:
           GH_TOKEN: ${{ github.token }}
-        run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-      - name: Publish the tested images and tag the index
-        id: publish
         run: |
-          refs=()
-          for arch in amd64 arm64; do
-            docker load -i "images/image-$arch/image.tar"
-            ref="$IMAGE:build-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$arch"
-            docker tag fluxplan:tested "$ref"
-            docker push "$ref"
-            pushed_ref=$(docker inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$ref" | grep -m1 "^${IMAGE}@sha256:")
-            [[ "$pushed_ref" =~ ^${IMAGE}@sha256:[0-9a-f]{64}$ ]]
-            refs+=("$pushed_ref")
-          done
-          metadata="$RUNNER_TEMP/index-metadata.json"
-          docker buildx imagetools create --metadata-file "$metadata" --tag "$IMAGE:$GITHUB_REF_NAME" "${refs[@]}"
-          digest=$(jq -er '."containerimage.descriptor".digest' "$metadata")
-          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
-      - name: Sign and verify the image index
-        env:
-          DIGEST: ${{ steps.publish.outputs.digest }}
-        run: |
-          cosign sign --yes "$IMAGE@$DIGEST"
-          cosign verify --certificate-identity "https://github.com/$GITHUB_WORKFLOW_REF" \
-            --certificate-oidc-issuer https://token.actions.githubusercontent.com "$IMAGE@$DIGEST"
-      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-name: ${{ env.IMAGE }}
-          subject-digest: ${{ steps.publish.outputs.digest }}
-          push-to-registry: true
-          create-storage-record: false
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          image=ghcr.io/iuriaranda/fluxplan
+          digest=$(bash scripts/image-digest.sh "$image:$GITHUB_REF_NAME")
+          python3 scripts/release-pin.py check "$GITHUB_REF_NAME" "$digest"
+          cosign sign --yes "$image@$digest"
+          python3 scripts/check-action-digest.py
 
   attest:
     needs: [build, check-main]
@@ -124,7 +91,7 @@ jobs:
             dist/checksums.txt
 
   publish:
-    needs: [build, check-main, publish-image, attest]
+    needs: [build, check-main, sign-image, attest]
     runs-on: ubuntu-latest
     permissions:
       contents: write

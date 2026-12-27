@@ -1,0 +1,37 @@
+name: Finish release
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: finish-release-${{ github.event.issue.number }}
+
+jobs:
+  finish:
+    if: github.event.issue.pull_request && github.event.comment.author_association == 'OWNER' && github.event.comment.body == '/release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write
+      actions: write
+      pull-requests: write
+      packages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR: ${{ github.event.issue.number }}
+      IMAGE: ghcr.io/iuriaranda/fluxplan
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - env:
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: |
+          jq -e '.comment.body == "/release" and .comment.author_association == "OWNER"' "$GITHUB_EVENT_PATH"
+          echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          bash scripts/finish-release.sh

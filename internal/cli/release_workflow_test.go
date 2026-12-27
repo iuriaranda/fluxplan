@@ -18,6 +18,7 @@ func TestReleaseWorkflowRunsOnlyOnVersionTags(t *testing.T) {
 		On          map[string]any `yaml:"on"`
 		Permissions map[string]any `yaml:"permissions"`
 		Jobs        map[string]struct {
+			If          string         `yaml:"if"`
 			Permissions map[string]any `yaml:"permissions"`
 			Steps       []struct {
 				Uses string `yaml:"uses"`
@@ -25,7 +26,10 @@ func TestReleaseWorkflowRunsOnlyOnVersionTags(t *testing.T) {
 		} `yaml:"jobs"`
 	}
 	require.NoError(t, yaml.Unmarshal(data, &workflow))
-	require.Equal(t, []string{"push"}, keys(workflow.On), "the release workflow must trigger on push only")
+	require.ElementsMatch(t, []string{"push", "workflow_dispatch"}, keys(workflow.On))
+	for _, name := range []string{"build", "check-main"} {
+		require.Equal(t, "github.ref_type == 'tag' && startsWith(github.ref_name, 'v')", workflow.Jobs[name].If)
+	}
 	push, ok := workflow.On["push"].(map[string]any)
 	require.True(t, ok)
 	require.Equal(t, []any{"v*"}, push["tags"])

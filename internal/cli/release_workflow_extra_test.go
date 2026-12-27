@@ -39,9 +39,9 @@ func (j releaseJob) needs() []string {
 	return list
 }
 
-func loadReleaseJobs(t *testing.T) map[string]releaseJob {
+func loadReleaseJobs(t *testing.T, workflowFile string) map[string]releaseJob {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "release.yml"))
+	data, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", workflowFile))
 	require.NoError(t, err)
 	var workflow struct {
 		Jobs map[string]releaseJob `yaml:"jobs"`
@@ -52,7 +52,7 @@ func loadReleaseJobs(t *testing.T) map[string]releaseJob {
 
 func publishStep(t *testing.T, script string) releaseStepBody {
 	t.Helper()
-	for _, step := range loadReleaseJobs(t)["publish"].Steps {
+	for _, step := range loadReleaseJobs(t, "release.yml")["publish"].Steps {
 		if strings.Contains(step.Run, script) {
 			return step
 		}
@@ -67,8 +67,10 @@ func TestReleasePublishStepNamesTheRepository(t *testing.T) {
 	require.Equal(t, "${{ github.repository }}", repo, "the publish step must set GH_REPO for gh")
 }
 
-func TestReleasePublishesImageIndex(t *testing.T) {
-	for _, step := range loadReleaseJobs(t)["publish-image"].Steps {
+func TestCandidatePublishesImageIndex(t *testing.T) {
+	jobs := loadReleaseJobs(t, "release-candidate.yml")
+	require.Equal(t, []string{"flate-escape"}, jobs["publish-image"].needs())
+	for _, step := range jobs["publish-image"].Steps {
 		if step.ID != "publish" {
 			continue
 		}
@@ -77,7 +79,7 @@ func TestReleasePublishesImageIndex(t *testing.T) {
 		require.Contains(t, step.Run, `pushed_ref=$(docker inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$ref" | grep -m1 "^${IMAGE}@sha256:")`)
 		require.Contains(t, step.Run, `[[ "$pushed_ref" =~ ^${IMAGE}@sha256:[0-9a-f]{64}$ ]]`)
 		require.Contains(t, step.Run, `refs+=("$pushed_ref")`)
-		require.Contains(t, step.Run, `docker buildx imagetools create --metadata-file "$metadata" --tag "$IMAGE:$GITHUB_REF_NAME" "${refs[@]}"`)
+		require.Contains(t, step.Run, `docker buildx imagetools create --metadata-file "$metadata" --tag "$IMAGE:$VERSION-rc.1" "${refs[@]}"`)
 		require.Contains(t, step.Run, `digest=$(jq -er '."containerimage.descriptor".digest' "$metadata")`)
 		require.Contains(t, step.Run, `[[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]`)
 		require.Contains(t, step.Run, `echo "digest=$digest" >> "$GITHUB_OUTPUT"`)
@@ -88,7 +90,7 @@ func TestReleasePublishesImageIndex(t *testing.T) {
 
 func TestReleaseSetupGoDisablesCache(t *testing.T) {
 	found := false
-	for _, job := range loadReleaseJobs(t) {
+	for _, job := range loadReleaseJobs(t, "release.yml") {
 		for _, step := range job.Steps {
 			if strings.HasPrefix(step.Uses, "actions/setup-go@") {
 				found = true
@@ -100,12 +102,14 @@ func TestReleaseSetupGoDisablesCache(t *testing.T) {
 }
 
 func TestReleaseChecksTagIsOnMainBeforePublish(t *testing.T) {
-	jobs := loadReleaseJobs(t)
+	jobs := loadReleaseJobs(t, "release.yml")
 	check, ok := jobs["check-main"]
 	require.True(t, ok, "a check-main job must exist")
 	require.Empty(t, check.needs(), "check-main does not use the build artifact")
-	require.ElementsMatch(t, []string{"build", "check-main", "flate-escape"}, jobs["publish-image"].needs())
-	require.ElementsMatch(t, []string{"build", "check-main", "publish-image", "attest"}, jobs["publish"].needs(), "publish must wait for build, the main check, image publishing, and attestation")
+	require.NotContains(t, jobs, "publish-image")
+	require.NotContains(t, jobs, "flate-escape")
+	require.Equal(t, []string{"check-main"}, jobs["sign-image"].needs())
+	require.ElementsMatch(t, []string{"build", "check-main", "sign-image", "attest"}, jobs["publish"].needs(), "publish must wait for build, the main check, image signing, and attestation")
 	require.Equal(t, "read", check.Permissions["contents"])
 	found := false
 	for _, step := range check.Steps {
@@ -118,7 +122,7 @@ func TestReleaseChecksTagIsOnMainBeforePublish(t *testing.T) {
 
 func TestReleasePublishVerifiesChecksumsBeforeCreatingTheRelease(t *testing.T) {
 	verify, create := -1, -1
-	for i, step := range loadReleaseJobs(t)["publish"].Steps {
+	for i, step := range loadReleaseJobs(t, "release.yml")["publish"].Steps {
 		if strings.Contains(step.Run, "scripts/verify-checksums.sh") {
 			verify = i
 		}
@@ -131,7 +135,7 @@ func TestReleasePublishVerifiesChecksumsBeforeCreatingTheRelease(t *testing.T) {
 }
 
 func TestReleasePublishChecksOutTheScripts(t *testing.T) {
-	for _, step := range loadReleaseJobs(t)["publish"].Steps {
+	for _, step := range loadReleaseJobs(t, "release.yml")["publish"].Steps {
 		if strings.HasPrefix(step.Uses, "actions/checkout@") {
 			require.Equal(t, "src", step.With["path"])
 			return
@@ -141,7 +145,7 @@ func TestReleasePublishChecksOutTheScripts(t *testing.T) {
 }
 
 func TestReleaseAttestsBuildProvenance(t *testing.T) {
-	jobs := loadReleaseJobs(t)
+	jobs := loadReleaseJobs(t, "release.yml")
 	attest, ok := jobs["attest"]
 	require.True(t, ok, "an attest job must exist")
 	require.ElementsMatch(t, []string{"build", "check-main"}, attest.needs(), "attest must wait for build and the main check")
@@ -174,4 +178,20 @@ func TestReleaseAttestsBuildProvenance(t *testing.T) {
 	}
 	require.True(t, downloaded, "attest must download the release artifact")
 	require.True(t, attested, "attest must run actions/attest-build-provenance")
+}
+
+func TestTagChecksPinBeforeSigningExistingDigest(t *testing.T) {
+	job := loadReleaseJobs(t, "release.yml")["sign-image"]
+	var script strings.Builder
+	for _, step := range job.Steps {
+		script.WriteString(step.Run)
+	}
+	body := script.String()
+	resolve := strings.Index(body, `scripts/image-digest.sh "$image:$GITHUB_REF_NAME"`)
+	check := strings.Index(body, `scripts/release-pin.py check "$GITHUB_REF_NAME" "$digest"`)
+	sign := strings.Index(body, `cosign sign --yes "$image@$digest"`)
+	require.GreaterOrEqual(t, resolve, 0)
+	require.Greater(t, check, resolve)
+	require.Greater(t, sign, check)
+	require.Greater(t, strings.Index(body, "scripts/check-action-digest.py"), sign)
 }
