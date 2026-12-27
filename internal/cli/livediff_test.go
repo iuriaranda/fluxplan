@@ -196,7 +196,7 @@ func (a *fakeAPI) serveInventories(items ...object) {
 	}
 }
 
-var objectRoute = regexp.MustCompile(`^/(?:api/v1|apis/apps/v1|apis/apiextensions\.k8s\.io/v1)/(?:namespaces/([^/]+)/)?(configmaps|services|deployments|namespaces|customresourcedefinitions)/([^/]+)$`)
+var objectRoute = regexp.MustCompile(`^/(?:api/v1|apis/apps/v1|apis/tailscale\.com/v1alpha1|apis/apiextensions\.k8s\.io/v1)/(?:namespaces/([^/]+)/)?(configmaps|services|deployments|connectors|namespaces|customresourcedefinitions)/([^/]+)$`)
 
 func routeKey(path string) string {
 	match := objectRoute.FindStringSubmatch(path)
@@ -256,6 +256,9 @@ func newFakeAPI(t *testing.T, live map[string]object) *fakeAPI {
 			return
 		case "/apis/apiextensions.k8s.io/v1":
 			_, _ = io.WriteString(w, `{"kind":"APIResourceList","groupVersion":"apiextensions.k8s.io/v1","resources":[{"name":"customresourcedefinitions","kind":"CustomResourceDefinition","namespaced":false}]}`)
+			return
+		case "/apis/tailscale.com/v1alpha1":
+			_, _ = io.WriteString(w, `{"kind":"APIResourceList","groupVersion":"tailscale.com/v1alpha1","resources":[{"name":"connectors","kind":"Connector","namespaced":false}]}`)
 			return
 		case "/apis/apps/v1":
 			_, _ = io.WriteString(w, `{"kind":"APIResourceList","groupVersion":"apps/v1","resources":[{"name":"deployments","kind":"Deployment","namespaced":true}]}`)
