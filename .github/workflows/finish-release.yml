@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   finish:
-    if: github.event.issue.pull_request && github.event.comment.user.login == 'iuriaranda' && github.event.comment.body == '/release'
+    if: github.event.issue.pull_request && github.event.comment.author_association == 'OWNER' && github.event.comment.body == '/release'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -32,6 +32,6 @@ jobs:
       - env:
           REGISTRY_TOKEN: ${{ github.token }}
         run: |
-          jq -e '.comment.body == "/release" and .comment.user.login == "iuriaranda"' "$GITHUB_EVENT_PATH"
+          jq -e '.comment.body == "/release" and .comment.author_association == "OWNER"' "$GITHUB_EVENT_PATH"
           echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           bash scripts/finish-release.sh

@@ -16,7 +16,7 @@ Repository rules must allow the squash merge and version tag creation.
    candidate tag, verifies the candidate workflow signature, and exercises the
    pinned action.
 3. Once CI and Live integration succeed on the current head, approve that head
-   as `iuriaranda` and comment exactly `/release`. Keep main at the candidate's
+   as the repository owner and comment exactly `/release`. Keep main at the candidate's
    base. The finish workflow checks the approval, CI, and signed candidate,
    then points the final image tag at the tested digest and squash-merges the
    pinned PR. Each release adds one commit to main.

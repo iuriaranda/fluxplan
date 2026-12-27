@@ -19,7 +19,7 @@ digest=$(git show -s --format=%b "$head" | sed -n 's/^Candidate: //p')
 
 reviews=$(gh api --paginate --slurp "$api/pulls/$PR/reviews")
 jq -e --arg head "$head" '
-  [ .[][] | select(.user.login == "iuriaranda" and .state != "COMMENTED" and .state != "PENDING") ]
+  [ .[][] | select(.author_association == "OWNER" and .state != "COMMENTED" and .state != "PENDING") ]
   | last | .state == "APPROVED" and .commit_id == $head' <<< "$reviews" >/dev/null
 
 for workflow in ci.yml live.yml; do
