@@ -17,9 +17,7 @@ to check a checkout. Run `./fluxplan version` to print the version.
 
 ## GitHub Actions
 
-Pin the action to the full commit that contains `action.yml`.
-The v0.1.0 tag contains the image source but predates the action.
-Let Renovate track the action commit pin in each caller.
+The release tag points to the commit that pins its signed image.
 
 The GitOps tree is assumed to start at the repository root.
 Set the action's `path` input when it lives in a subdirectory.
@@ -65,8 +63,7 @@ jobs:
           mkdir -p "$dir"
           test -n "$CONFIG"
           printf '%s' "$CONFIG" > "$dir/config"
-      # f808d8c adds the signed container action (PR #114).
-      - uses: iuriaranda/fluxplan@f808d8c6fd029476a5debd4ba22c465db97d8ada
+      - uses: iuriaranda/fluxplan@v0.3.0
         id: plan
         with:
           base: ${{ github.event.pull_request.base.sha }}
@@ -116,8 +113,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      # f808d8c adds the signed container action (PR #114).
-      - uses: iuriaranda/fluxplan@f808d8c6fd029476a5debd4ba22c465db97d8ada
+      - uses: iuriaranda/fluxplan@v0.3.0
         id: plan
         with:
           base: ${{ github.event.pull_request.base.sha }}
@@ -157,20 +153,18 @@ Reports can include plain ConfigMap values and workload arguments.
 ### Verify the image behind the action pin
 
 Read `runs.image` in [the pinned action][action-pin].
-Copy the digest after `@sha256:` into the command below (split here
-for readability).
+Copy the digest after `@sha256:` into the command below.
 Verify that exact digest against the release workflow identity before
 adopting or updating the pin.
 
 ```sh
 image=ghcr.io/iuriaranda/fluxplan
-digest=9e3c9271187bc3d668b4936249ed741
-digest=${digest}92483b7b69239975401c55104919ae63e
+digest=9f68722255fd764780f3e18347b010953714acd71a87f74c0d0dcbbfe48e67fa
 repo=https://github.com/iuriaranda/fluxplan
 workflow=$repo/.github/workflows/release.yml
 issuer=https://token.actions.githubusercontent.com
 cosign verify \
-  --certificate-identity "$workflow@refs/tags/v0.1.0" \
+  --certificate-identity "$workflow@refs/tags/v0.3.0" \
   --certificate-oidc-issuer "$issuer" \
   "$image@sha256:$digest"
 ```
@@ -212,7 +206,7 @@ The [live harness](docs/live-harness.md) exercises this separately in
 kind.
 fluxplan itself never probes with a persistent write.
 
-[action-pin]: https://github.com/iuriaranda/fluxplan/blob/f808d8c6fd029476a5debd4ba22c465db97d8ada/action.yml
+[action-pin]: https://github.com/iuriaranda/fluxplan/blob/v0.3.0/action.yml
 [identity]: test/live/testdata/identity.yaml
 
 ## Install a release binary
@@ -774,7 +768,7 @@ release workflow identity, then use the verified digest for the run.
 
 ```sh
 set -e
-tag=v1.2.3
+tag=v0.3.0
 image=ghcr.io/iuriaranda/fluxplan
 digest=$(crane digest "$image:$tag")
 cosign verify \
