@@ -1,18 +1,19 @@
 name: Finish release
 
 on:
-  issue_comment:
-    types: [created]
+  pull_request:
+    branches: [main]
+    types: [closed]
 
 permissions:
   contents: read
 
 concurrency:
-  group: finish-release-${{ github.event.issue.number }}
+  group: finish-release-${{ github.event.pull_request.number }}
 
 jobs:
   finish:
-    if: github.event.issue.pull_request && github.event.comment.author_association == 'OWNER' && github.event.comment.body == '/release'
+    if: github.event.pull_request.merged && startsWith(github.event.pull_request.head.ref, 'release-')
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -22,16 +23,24 @@ jobs:
       packages: write
     env:
       GH_TOKEN: ${{ github.token }}
-      PR: ${{ github.event.issue.number }}
+      PR: ${{ github.event.pull_request.number }}
+      BRANCH: ${{ github.event.pull_request.head.ref }}
       IMAGE: ghcr.io/iuriaranda/fluxplan
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-      - env:
+      - name: Start release feedback
+        run: TAG=${BRANCH#release-} bash scripts/release-feedback.sh started
+      - id: cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - id: login
+        env:
           REGISTRY_TOKEN: ${{ github.token }}
-        run: |
-          jq -e '.comment.body == "/release" and .comment.author_association == "OWNER"' "$GITHUB_EVENT_PATH"
-          echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          bash scripts/finish-release.sh
+        run: echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Report setup failure
+        if: failure() && (steps.cosign.outcome == 'failure' || steps.login.outcome == 'failure')
+        env:
+          STAGE: ${{ steps.cosign.outcome == 'failure' && 'cosign installation' || 'registry login' }}
+        run: TAG=${BRANCH#release-} bash scripts/release-feedback.sh failed "$STAGE"
+      - run: bash scripts/finish-release.sh

@@ -27,6 +27,7 @@ jobs:
       - run: bash scripts/check-tag-on-main_test.sh
       - run: python3 scripts/release-pin_test.py
       - run: bash scripts/release-publish_test.sh
+      - run: bash scripts/finish-release_test.sh
       - run: bash scripts/release-feedback_test.sh
       - run: bash scripts/verify-checksums_test.sh
       - run: bash scripts/live-harness_test.sh
