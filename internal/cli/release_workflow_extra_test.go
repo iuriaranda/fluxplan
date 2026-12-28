@@ -202,11 +202,11 @@ func TestReleaseFeedbackOrder(t *testing.T) {
 	start := strings.Index(string(finish), "bash scripts/release-feedback.sh started")
 	require.GreaterOrEqual(t, start, 0)
 	require.Greater(t, strings.Index(string(finish), "docker buildx imagetools create"), start)
-	require.Greater(t, strings.Index(string(finish), `"$api/pulls/$PR/merge"`), start)
+	require.NotContains(t, string(finish), `"$api/pulls/$PR/merge"`)
 
 	job := loadReleaseJobs(t, "release.yml")["publish"]
 	require.Equal(t, "write", job.Permissions["pull-requests"])
-	create, update := -1, -1
+	create, update, cleanup := -1, -1, -1
 	for i, step := range job.Steps {
 		if strings.Contains(step.Run, "scripts/release-publish.sh") {
 			create = i
@@ -214,7 +214,11 @@ func TestReleaseFeedbackOrder(t *testing.T) {
 		if strings.Contains(step.Run, "scripts/release-feedback.sh published") {
 			update = i
 		}
+		if step.ID == "cleanup" {
+			cleanup = i
+		}
 	}
 	require.GreaterOrEqual(t, create, 0)
 	require.Greater(t, update, create)
+	require.Greater(t, cleanup, update)
 }

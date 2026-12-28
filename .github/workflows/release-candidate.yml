@@ -132,7 +132,7 @@ jobs:
             exit 1
           fi
           if ! pr_output=$(gh pr create --base main --head "release-$VERSION" --title "chore(release): $VERSION" \
-            --body "Tested candidate: \`$IMAGE:$VERSION-rc.1@$DIGEST\`. Approve the workflow runs, wait for CI to pass, then approve this head and comment \`/release\` to publish." 2>&1); then
+            --body "Tested candidate: \`$IMAGE:$VERSION-rc.1@$DIGEST\`. Approve the workflow runs, wait for CI to pass, then approve this head and merge the pull request to publish." 2>&1); then
             echo "$pr_output"
             if [[ "$pr_output" == *"not permitted to create or approve pull requests"* ]]; then
               echo "::error::GitHub Actions is not permitted to create pull requests. Enable the repository setting \"Allow GitHub Actions to create and approve pull requests\" (Settings > Actions > General), then open a pull request from the already-pushed branch release-$VERSION to main."

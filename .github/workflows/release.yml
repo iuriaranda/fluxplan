@@ -92,6 +92,8 @@ jobs:
 
   publish:
     needs: [build, check-main, sign-image, attest]
+    outputs:
+      release_created: ${{ steps.create.outcome == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -108,17 +110,34 @@ jobs:
       - name: Verify the checksums
         run: bash src/scripts/verify-checksums.sh
       - name: Create the GitHub release
+        id: create
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: bash src/scripts/release-publish.sh
       - name: Update the release pull request
+        id: feedback
         working-directory: src
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: bash scripts/release-feedback.sh published
+      - name: Delete the published candidate branch
+        id: cleanup
+        if: steps.feedback.outputs.release_head != ''
+        working-directory: src
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          RELEASE_HEAD: ${{ steps.feedback.outputs.release_head }}
+        run: |
+          gh auth setup-git
+          ref="refs/heads/release-$TAG"
+          current=$(git ls-remote origin "$ref")
+          if [[ -n "$current" ]]; then
+            git push --force-with-lease="$ref:$RELEASE_HEAD" origin ":$ref"
+          fi
 
   report-failure:
     needs: [build, check-main, sign-image, attest, publish]
@@ -130,13 +149,18 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: ${{ needs.publish.outputs.release_created == 'true' && github.sha || 'main' }}
           persist-credentials: false
       - name: Report failed release stages
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
+          RELEASE_CREATED: ${{ needs.publish.outputs.release_created }}
           RESULTS: ${{ toJSON(needs) }}
         run: |
+          if [[ "$RELEASE_CREATED" == true ]]; then
+            bash scripts/release-feedback.sh published "Release branch cleanup did not complete. See the [workflow run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."
+            exit 0
+          fi
           stages=$(jq -r 'to_entries | map(select(.value.result == "failure") | .key) | join(", ")' <<< "$RESULTS")
           bash scripts/release-feedback.sh failed "$stages"

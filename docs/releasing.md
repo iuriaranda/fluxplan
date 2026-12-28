@@ -2,7 +2,8 @@
 
 Enable **Allow GitHub Actions to create and approve pull requests** in the
 repository's Actions settings. The workflows use the built-in `GITHUB_TOKEN`.
-Repository rules must allow the squash merge and version tag creation.
+Repository rules must allow version tag creation. Disable automatic deletion of
+merged head branches so a failed release keeps its candidate branch for a retry.
 
 1. Run **Prepare release candidate** from current main with a new version such
    as `v0.3.0`. Native runners build and test each architecture with the final
@@ -16,13 +17,13 @@ Repository rules must allow the squash merge and version tag creation.
    candidate tag, verifies the candidate workflow signature, and exercises the
    pinned action.
 3. Once CI and Live integration succeed on the current head, approve that head
-   as the repository owner and comment exactly `/release`. Keep main at the candidate's
-   base. The finish workflow checks the approval, CI, and signed candidate,
-   then points the final image tag at the tested digest and squash-merges the
-   pinned PR. Each release adds one commit to main.
-4. The finish workflow verifies the squash commit's pin against the published
-   digest, tags that commit, and explicitly dispatches **Release** on the tag
-   ref. A tag pushed with the built-in token does not trigger a push workflow.
+   as the repository owner and merge the PR. Keep main at the candidate's base
+   until the merge. The finish workflow checks the approval, both workflow
+   runs, the signed candidate, and the trees of the approved and merged commits.
+4. The finish workflow verifies the merged pin, points the final image tag at
+   the tested digest, tags the merge commit, and dispatches **Release** on the
+   version tag. A tag pushed with the built-in token does not trigger a push workflow.
    **Release** verifies the final image tag against the committed pin, signs the
    same digest under the tag identity, and publishes the GitHub release with
-   its standalone archives.
+   its standalone archives. The release PR receives a status comment with the
+   result. After publication, the workflow deletes the candidate branch.
