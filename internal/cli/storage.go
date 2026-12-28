@@ -400,9 +400,42 @@ func (r *storageReport) markdown() string {
 	var b strings.Builder
 	b.WriteString("\nStorage:\n")
 	for _, c := range r.Unsatisfied {
-		fmt.Fprintf(&b, "- ⚠️ PVC %s requests %s: %s.\n", plain(claimKey(c.Namespace, c.Name)), c.Request.String(), plain(c.Reason))
+		request, reason := formatStorageComparison(c.Request, c.Reason)
+		fmt.Fprintf(&b, "- ⚠️ PVC %s requests %s: %s.\n", plain(claimKey(c.Namespace, c.Name)), request, plain(reason))
 	}
 	return b.String()
+}
+
+// formatStorageComparison keeps a claim request and a reported capacity on one
+// unit when the canonical Kubernetes strings would mix suffixes.
+func formatStorageComparison(request resource.Quantity, reason string) (string, string) {
+	const marker = " has at most "
+	i := strings.Index(reason, marker)
+	if i < 0 {
+		return request.String(), reason
+	}
+	rest := reason[i+len(marker):]
+	const suffix = " available"
+	if !strings.HasSuffix(rest, suffix) {
+		return request.String(), reason
+	}
+	available, err := resource.ParseQuantity(strings.TrimSuffix(rest, suffix))
+	if err != nil || quantitySuffix(request.String()) == quantitySuffix(available.String()) {
+		return request.String(), reason
+	}
+	reqText, availText, _ := formatMemoryMi(request, available, available)
+	return reqText, reason[:i+len(marker)] + availText + suffix
+}
+
+func quantitySuffix(s string) string {
+	i := 0
+	if i < len(s) && (s[i] == '+' || s[i] == '-') {
+		i++
+	}
+	for i < len(s) && (s[i] >= '0' && s[i] <= '9' || s[i] == '.') {
+		i++
+	}
+	return s[i:]
 }
 
 func plural(n int) string {

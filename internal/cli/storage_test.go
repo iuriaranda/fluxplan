@@ -275,6 +275,19 @@ func TestStorageMarkdown(t *testing.T) {
 	require.Contains(t, (report{Capacity: got}).capacityMarkdown(), "Storage: 1 PVC fit.")
 }
 
+func TestStorageMarkdownUsesOneUnitOnMixedComparison(t *testing.T) {
+	anywhere := &metav1.LabelSelector{}
+	snapshot := cluster.CapacitySnapshot{
+		Nodes:                []core.Node{capacityNodeNamed("a", nil, "1")},
+		StorageClasses:       []storage.StorageClass{class("fast", "csi.example.com", false)},
+		CSIStorageCapacities: []storage.CSIStorageCapacity{csiCapacity("fast", "512Mi", "", anywhere)},
+	}
+	got := projectCapacity(snapshot, []change{pvcRow(nil, pvc("data", "10Gi", "fast"))})
+	md := (report{Capacity: got}).capacityMarkdown()
+	require.Contains(t, md, "PVC apps/data requests 10240Mi: CSI storage capacity for StorageClass fast has at most 512Mi available.")
+	require.NotContains(t, md, "requests 10Gi")
+}
+
 func TestStorageOfflineIsSkipped(t *testing.T) {
 	r := report{Live: liveCheck{Status: liveOffline, Reason: "offline mode selected"}}
 	require.Contains(t, r.capacityMarkdown(), "Skipped: offline mode selected")
