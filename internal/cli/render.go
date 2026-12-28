@@ -13,6 +13,8 @@ func renderReport(r report, limits commentLimits) (posted, full string) {
 	var details []resourceDetail
 	var out strings.Builder
 	out.WriteString("## fluxplan report\n\nRender check: passed\n\n")
+	out.WriteString(r.clusterMarkdown())
+	out.WriteByte('\n')
 	var tableAt, tableEnd int
 	writePlaceholderReport(&out, r.Placeholders)
 	validationAt := out.Len()
@@ -64,7 +66,7 @@ func renderReport(r report, limits commentLimits) (posted, full string) {
 		}
 	}
 	summary := out.String()
-	live := r.Live.markdown() + r.capacityMarkdown()
+	live := r.capacityMarkdown()
 	if len(r.Changes) > 0 {
 		var lastOwner string
 		for _, row := range r.Changes {
@@ -130,25 +132,6 @@ func renderReport(r report, limits commentLimits) (posted, full string) {
 func writeDiffHeader(out *strings.Builder, r report) {
 	if r.LiveDiff == nil {
 		fmt.Fprintf(out, "Base %s · offline\n\n", inlineCode(r.Base))
-	} else {
-		fmt.Fprintf(out, "Live diff against the cluster at %s.", inlineCode(r.Live.host))
-		switch {
-		case r.LiveDiff.DeletionsFromInventories && r.LiveDiff.NoInventoryTotal > 0:
-			out.WriteString(" Deletions and Secret rows come from the Flux inventories, except for owners that have no inventory.")
-		case r.LiveDiff.DeletionsFromInventories:
-			out.WriteString(" Deletions and Secret rows come from the Flux inventories.")
-		case r.LiveDiff.NoFluxOwner && r.Base != "":
-			fmt.Fprintf(out, " The head renders no Flux owner, so no inventory was compared. Deletions and Secret rows come from the offline comparison with base %s.", inlineCode(r.Base))
-		case r.LiveDiff.NoFluxOwner:
-			out.WriteString(" The head renders no Flux owner, so no inventory was compared. Deletions are not shown. Pass `--base` (or FLUXPLAN_BASE) to list them from the base comparison.")
-		case r.Base != "":
-			fmt.Fprintf(out, " Deletions and Secret rows come from the offline comparison with base %s, because the Flux inventories could not be read (%s).",
-				inlineCode(r.Base), plain(r.LiveDiff.DeletionsUnavailable))
-		default:
-			fmt.Fprintf(out, " Deletions are not shown, because the Flux inventories could not be read (%s). Pass `--base` (or FLUXPLAN_BASE) to list them from the base comparison.",
-				plain(r.LiveDiff.DeletionsUnavailable))
-		}
-		out.WriteString("\n\n")
 	}
 	if slices.ContainsFunc(r.Changes, isSecretRow) {
 		out.WriteString("CustomResourceDefinitions are not in this diff. Secrets are listed by name only, and Secret value changes are never shown. ")

@@ -34,7 +34,8 @@ func TestValidationInvalidKeepsDiff(t *testing.T) {
 	code, comment, stderr, full, changes := runValidation(t, flateResult{stdout: invalidConfigMap},
 		[]string{"--base", "HEAD"}, []string{"FLUXPLAN_SCHEMA_LOCATIONS=" + schemaMirror})
 	require.Equal(t, 1, code, stderr)
-	require.Contains(t, comment, "Render check: passed\n\n### Validation")
+	require.Contains(t, comment, "Render check: passed\n\n### Cluster\n\nSkipped: offline mode.\n")
+	require.Contains(t, comment, "### Validation")
 	require.Contains(t, comment, "❌ 1 resources checked, 1 invalid, 0 skipped (no schema)")
 	require.Contains(t, comment, "- ConfigMap `demo/example`: `/data/password`: got array, want string")
 	require.Contains(t, comment, "### Rendered diff\n\nBase `HEAD`")

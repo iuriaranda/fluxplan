@@ -58,12 +58,12 @@ func TestSummaryTableKeepsTheMostRowsThatFitToTheByte(t *testing.T) {
 	for _, tc := range []struct {
 		budget, rows int
 	}{
-		{638, 2},
-		{639, 3}, // exactly the budget
-		{3925, 58},
-		{3926, 59}, // all but the last row, exactly the budget
-		{3957, 59},
-		{3958, 60},
+		{634, 2},
+		{635, 3}, // exactly the budget
+		{3921, 58},
+		{3922, 59}, // all but the last row, exactly the budget
+		{3953, 59},
+		{3954, 60},
 	} {
 		t.Run(fmt.Sprint(tc.budget), func(t *testing.T) {
 			posted, _ := renderReport(r, commentLimits{bytes: tc.budget})

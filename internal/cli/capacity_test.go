@@ -94,16 +94,35 @@ func TestCapacityPlacementAndReport(t *testing.T) {
 			c := projectCapacity(snapshot, []change{row})
 			require.Equal(t, tc.verdict, c.Verdict)
 			md := (report{Capacity: c}).capacityMarkdown()
-			require.Contains(t, md, "Final requests: CPU "+tc.cpu+" / 2, memory 512Mi / 2Gi.")
-			require.Contains(t, md, "Change: +"+tc.cpu+" CPU, +512Mi memory.")
+			require.Contains(t, md, "```\nCPU  [")
+			require.Contains(t, md, tc.cpu+" / 2")
+			require.Contains(t, md, "512Mi / 2Gi")
+			require.Contains(t, md, "+"+tc.cpu)
+			require.Contains(t, md, "+512Mi")
+			require.NotContains(t, md, "Final requests:")
+			require.NotContains(t, md, "Disk")
 			if tc.verdict == "fit" {
 				require.Contains(t, md, "**fit**")
-				require.Contains(t, md, "CPU `███░░░░░░░`")
+				require.Contains(t, md, "CPU  [███░░░░░░░]")
 			} else {
 				require.Contains(t, md, "⚠️ no fit")
 			}
 		})
 	}
+}
+
+func TestCapacityMarkdownUsesAlignedBars(t *testing.T) {
+	c := &capacityReport{
+		Verdict: "fit",
+		Final:   amounts{CPU: resource.MustParse("2100m"), Memory: resource.MustParse("4Gi")},
+		Pool:    amounts{CPU: resource.MustParse("6500m"), Memory: resource.MustParse("5Gi")},
+		Change:  amounts{CPU: resource.MustParse("400m"), Memory: resource.MustParse("1Gi")},
+	}
+	md := (report{Capacity: c}).capacityMarkdown()
+	require.Contains(t, md, "**fit**")
+	require.Contains(t, md, "```\nCPU  [███░░░░░░░]  32%\n     2100m / 6500m (+400m, +6.2%)\nMem  [████████░░]  80%\n     4Gi / 5Gi (+1Gi, +20.0%)\n```\n")
+	require.NotContains(t, md, "Final requests:")
+	require.NotContains(t, md, "Disk")
 }
 
 func capacityNodeNamed(name string, labels map[string]string, cpu string) core.Node {

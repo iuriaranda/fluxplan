@@ -158,13 +158,17 @@ func TestLiveModeDecisions(t *testing.T) {
 			require.Equal(t, "previous=value\nlive-status="+tt.wantStatus+"\nlive-status-reason="+tt.wantReason+"\n", readFile(t, output))
 			switch tt.wantStatus {
 			case "ok":
-				require.Contains(t, stdout.String(), "Connected to the cluster at `"+host+"` (Kubernetes v1.29.4) with read-only access.")
+				require.Contains(t, stdout.String(), "### Cluster\n\nConnected to the cluster at `"+host+"` (Kubernetes v1.29.4) with read-only access.")
+				require.NotContains(t, stdout.String(), "### Live checks")
+				require.Less(t, strings.Index(stdout.String(), "### Cluster"), strings.Index(stdout.String(), "### Rendered diff"))
 			case "failed":
-				require.Contains(t, stdout.String(), "The live sections failed: "+tt.wantReason+". Ask the cluster  administrator")
+				require.Contains(t, stdout.String(), "### Cluster\n\nThe live sections failed: "+tt.wantReason+". Ask the cluster  administrator")
 				require.NotContains(t, stdout.String(), "Live check skipped")
+				require.NotContains(t, stdout.String(), "### Live checks")
 			case "fallback":
 				require.True(t, strings.HasPrefix(stdout.String(), "⚠️ **Live check skipped:** could not reach the cluster at `"+host+"`."))
-				require.Contains(t, stdout.String(), "Skipped: could not reach the cluster ("+tt.wantReason+")")
+				require.Contains(t, stdout.String(), "### Cluster\n\nSkipped: could not reach the cluster ("+tt.wantReason+")")
+				require.NotContains(t, stdout.String(), "### Live checks")
 			}
 		})
 	}

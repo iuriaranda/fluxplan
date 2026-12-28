@@ -527,5 +527,22 @@ func (r report) capacityMarkdown() string {
 		}
 		return q.String()
 	}
-	return fmt.Sprintf("%s**%s**\n\nCPU `%s` · Memory `%s`\n\nFinal requests: CPU %s / %s, memory %s / %s. Change: %s CPU, %s memory.\n%s", heading, verdict, bar(c.Final.CPU, c.Pool.CPU), bar(c.Final.Memory, c.Pool.Memory), c.Final.CPU.String(), c.Pool.CPU.String(), c.Final.Memory.String(), c.Pool.Memory.String(), signed(c.Change.CPU), signed(c.Change.Memory), c.Storage.markdown())
+	usedPercent := func(used, pool resource.Quantity) int {
+		if pool.Sign() <= 0 {
+			return 0
+		}
+		return int(100 * used.AsApproximateFloat64() / pool.AsApproximateFloat64())
+	}
+	changePercent := func(change, pool resource.Quantity) string {
+		if pool.Sign() <= 0 {
+			return "+0.0%"
+		}
+		pct := 100 * change.AsApproximateFloat64() / pool.AsApproximateFloat64()
+		return fmt.Sprintf("%+.1f%%", pct)
+	}
+	line := func(label string, final, pool, change resource.Quantity) string {
+		return fmt.Sprintf("%s  [%s] %3d%%\n     %s / %s (%s, %s)",
+			label, bar(final, pool), usedPercent(final, pool), final.String(), pool.String(), signed(change), changePercent(change, pool))
+	}
+	return fmt.Sprintf("%s**%s**\n\n```\n%s\n%s\n```\n%s", heading, verdict, line("CPU", c.Final.CPU, c.Pool.CPU, c.Change.CPU), line("Mem", c.Final.Memory, c.Pool.Memory, c.Change.Memory), c.Storage.markdown())
 }

@@ -152,42 +152,63 @@ func (live liveCheck) warning() string {
 	return fmt.Sprintf("⚠️ **Live check skipped:** could not reach the cluster at %s. This report is offline only.\n\n", inlineCode(live.host))
 }
 
-func (live liveCheck) markdown() string {
-	const heading = "\n### Live checks\n\n"
+func (r report) clusterMarkdown() string {
+	return "### Cluster\n\n" + r.Live.clusterBody(r)
+}
+
+func (live liveCheck) clusterBody(r report) string {
 	switch live.Status {
 	case liveFallback:
 		cause := "could not reach the cluster"
 		if live.host == "" {
 			cause = "no usable kubeconfig"
 		}
-		return fmt.Sprintf(heading+"Skipped: %s (%s). The live diff, capacity and live rollout facts are missing.\n", cause, plain(live.Reason))
+		return fmt.Sprintf("Skipped: %s (%s). The live diff, capacity and live rollout facts are missing.\n", cause, plain(live.Reason))
 	case liveOK:
 		version := ""
 		if live.version != "" {
 			version = " (Kubernetes " + plain(live.version) + ")"
 		}
-		return fmt.Sprintf(heading+"Connected to the cluster at %s%s with read-only access. %s\n", inlineCode(live.host), version, liveScope(live.diffed))
+		text := fmt.Sprintf("Connected to the cluster at %s%s with read-only access.", inlineCode(live.host), version)
+		if r.LiveDiff != nil {
+			text += " The rendered diff compares those objects with the cluster."
+			text += diffSource(r)
+		}
+		return text + "\n"
 	case liveFailed:
 		if live.required {
-			return heading + "Failed: " + sanitize(live.Reason, false) + ". `--mode live` requires the cluster, so this run failed.\n"
+			return "Failed: " + sanitize(live.Reason, false) + ". `--mode live` requires the cluster, so this run failed.\n"
 		}
-		text := heading + "The live sections failed: " + sanitize(live.Reason, false) + "."
+		text := "The live sections failed: " + sanitize(live.Reason, false) + "."
 		if live.hint != "" {
 			text += " " + plain(live.hint)
 		}
 		return text + "\n"
 	case liveOffline:
-		return heading + "Skipped: offline mode.\n"
+		return "Skipped: offline mode.\n"
 	default:
-		return heading + "Skipped: offline mode. The live diff, capacity and live rollout facts need cluster access.\n"
+		return "Skipped: offline mode. The live diff, capacity and live rollout facts need cluster access.\n"
 	}
 }
 
-func liveScope(diffed bool) string {
-	if diffed {
-		return "The live diff is part of this report. Live rollout facts are not part of this release yet."
+// diffSource says where deletions and Secret rows come from.
+func diffSource(r report) string {
+	switch {
+	case r.LiveDiff.DeletionsFromInventories && r.LiveDiff.NoInventoryTotal > 0:
+		return " Deletions and Secret rows come from the Flux inventories, except for owners that have no inventory."
+	case r.LiveDiff.DeletionsFromInventories:
+		return " Deletions and Secret rows come from the Flux inventories."
+	case r.LiveDiff.NoFluxOwner && r.Base != "":
+		return fmt.Sprintf(" The head renders no Flux owner, so no inventory was compared. Deletions and Secret rows come from the offline comparison with base %s.", inlineCode(r.Base))
+	case r.LiveDiff.NoFluxOwner:
+		return " The head renders no Flux owner, so no inventory was compared. Deletions are not shown. Pass `--base` (or FLUXPLAN_BASE) to list them from the base comparison."
+	case r.Base != "":
+		return fmt.Sprintf(" Deletions and Secret rows come from the offline comparison with base %s, because the Flux inventories could not be read (%s).",
+			inlineCode(r.Base), plain(r.LiveDiff.DeletionsUnavailable))
+	default:
+		return fmt.Sprintf(" Deletions are not shown, because the Flux inventories could not be read (%s). Pass `--base` (or FLUXPLAN_BASE) to list them from the base comparison.",
+			plain(r.LiveDiff.DeletionsUnavailable))
 	}
-	return "The live diff and live rollout facts are not part of this release yet."
 }
 
 func writeLiveOutputs(path string, live liveCheck, stderr io.Writer) {
@@ -208,17 +229,37 @@ func writeLiveOutputs(path string, live liveCheck, stderr io.Writer) {
 }
 
 func liveReports(comment, full string, result report, warning string, limits commentLimits) (string, string) {
-	// A failed render replaces the report, so it has no "Live checks" section yet.
+	// A failed render replaces the report, so it has no Cluster section yet.
 	// Add one unless the report already carries it.
 	if result.Status == "failed" && result.Live.Status != liveOffline && !result.liveSectionWritten {
-		section := result.Live.markdown()
-		full += section
+		section := result.clusterMarkdown() + "\n"
+		full = insertClusterSection(full, section)
 		if len(comment)+len(section) <= limits.bytes {
-			comment += section
+			comment = insertClusterSection(comment, section)
 		}
 	}
 	if warning != "" && len(comment) > limits.bytes {
 		comment = clipMarkdown(comment, limits.bytes)
 	}
 	return warning + comment, warning + full
+}
+
+// insertClusterSection puts the Cluster section after the report title and the
+// first paragraph, so a failed render still shows the cluster connection near
+// the beginning.
+func insertClusterSection(report, section string) string {
+	titleEnd := strings.Index(report, "\n\n")
+	if titleEnd < 0 {
+		return section + report
+	}
+	rest := report[titleEnd+2:]
+	paraEnd := strings.Index(rest, "\n\n")
+	if paraEnd < 0 {
+		if !strings.HasSuffix(report, "\n") {
+			report += "\n"
+		}
+		return report + "\n" + section
+	}
+	at := titleEnd + 2 + paraEnd + 2
+	return report[:at] + section + report[at:]
 }
