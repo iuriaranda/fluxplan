@@ -12,7 +12,13 @@ report_failure() {
 }
 trap report_failure EXIT
 
-pr=$(jq -e '.pull_request' "$GITHUB_EVENT_PATH")
+if [[ ${GITHUB_EVENT_NAME:-} == workflow_dispatch ]]; then
+  test "${GITHUB_REF:-}" = refs/heads/main
+  [[ ${PR:-} =~ ^[1-9][0-9]*$ ]]
+  pr=$(gh api "$api/pulls/$PR")
+else
+  pr=$(jq -e '.pull_request' "$GITHUB_EVENT_PATH")
+fi
 jq -e --arg repo "$GITHUB_REPOSITORY" '
   .merged and .base.ref == "main" and .head.repo.full_name == $repo and
   .user.login == "github-actions[bot]"' <<< "$pr" >/dev/null
@@ -47,10 +53,10 @@ jq -e --arg head "$head" '
   | last | .state == "APPROVED" and .commit_id == $head' <<< "$reviews" >/dev/null
 
 for workflow in ci.yml live.yml; do
-  stage="$workflow success on the merged head"
+  stage="$workflow success on the release pull request head"
   state=$(gh api --method GET "$api/actions/workflows/$workflow/runs" -f event=pull_request \
     -f head_sha="$head" -f branch="$branch" --jq \
-    ".workflow_runs | map(select(any(.pull_requests[]; .number == $PR))) | first | select(.status == \"completed\") | .conclusion")
+    "[.workflow_runs[] | select(.event == \"pull_request\" and .head_sha == \"$head\" and .head_branch == \"$branch\")] | first | select(.status == \"completed\") | .conclusion")
   test "$state" = success
 done
 stage="version tag availability"

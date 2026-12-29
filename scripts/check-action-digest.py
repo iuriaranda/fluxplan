@@ -11,6 +11,7 @@ import yaml
 parser = argparse.ArgumentParser()
 parser.add_argument("path", nargs="?", default="action.yml")
 parser.add_argument("--release-branch")
+parser.add_argument("--candidate", action="store_true")
 args = parser.parse_args()
 metadata = pathlib.Path(args.path).read_text()
 runs = yaml.safe_load(metadata)["runs"]
@@ -21,8 +22,8 @@ if (not release or runs["using"] != "docker" or runs["image"] != "docker://" + i
     sys.exit("Expected a digest-pinned fluxplan release in action.yml")
 identity = "https://github.com/iuriaranda/fluxplan/.github/workflows/release.yml@refs/tags/"
 identity += release[1]
-if args.release_branch:
-    if args.release_branch != "release-" + release[1]:
+if args.release_branch or args.candidate:
+    if args.release_branch and args.release_branch != "release-" + release[1]:
         sys.exit("Release branch does not match the action version")
     repository, digest = image.split("@")
     candidate = repository + ":" + release[1] + "-rc.1"

@@ -4,20 +4,29 @@ on:
   pull_request:
     branches: [main]
     types: [closed]
+  workflow_dispatch:
+    inputs:
+      pull_request_number:
+        description: Merged release pull request number
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: finish-release-${{ github.event.pull_request.number }}
+  group: finish-release-${{ github.event.pull_request.number || inputs.pull_request_number }}
 
 env:
   GH_TOKEN: ${{ github.token }}
-  PR: ${{ github.event.pull_request.number }}
+  PR: ${{ github.event.pull_request.number || inputs.pull_request_number }}
 
 jobs:
   finish:
-    if: github.event.pull_request.merged && startsWith(github.head_ref, 'release-')
+    if: >-
+      (github.event_name == 'pull_request' && github.event.pull_request.merged &&
+       startsWith(github.head_ref, 'release-')) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -59,6 +68,7 @@ jobs:
           ref: main
           persist-credentials: false
       - env:
-          BRANCH: ${{ github.head_ref }}
           FAILED_CHECK: ${{ needs.finish.outputs.failed_check }}
-        run: TAG=${BRANCH#release-} bash scripts/release-feedback.sh failed "${FAILED_CHECK:-finish job setup}"
+        run: |
+          branch=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.ref)
+          TAG=${branch#release-} bash scripts/release-feedback.sh failed "${FAILED_CHECK:-finish job setup}"
