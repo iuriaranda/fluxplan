@@ -1,6 +1,7 @@
 package cli_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -53,17 +54,30 @@ func TestFinishReleaseRunsOnMerge(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "finish-release.yml"))
 	require.NoError(t, err)
 	var workflow struct {
-		On   map[string]map[string][]string `yaml:"on"`
+		On   map[string]any `yaml:"on"`
 		Jobs map[string]struct {
 			If string `yaml:"if"`
 		} `yaml:"jobs"`
+		Env map[string]any `yaml:"env"`
 	}
 	require.NoError(t, yaml.Unmarshal(data, &workflow))
-	require.Equal(t, map[string]map[string][]string{
-		"pull_request": {"branches": {"main"}, "types": {"closed"}},
-	}, workflow.On)
+	require.ElementsMatch(t, []string{"pull_request", "workflow_dispatch"}, keys(workflow.On))
+	pullRequest, ok := workflow.On["pull_request"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, []any{"main"}, pullRequest["branches"])
+	require.Equal(t, []any{"closed"}, pullRequest["types"])
+	dispatch, ok := workflow.On["workflow_dispatch"].(map[string]any)
+	require.True(t, ok)
+	inputs, ok := dispatch["inputs"].(map[string]any)
+	require.True(t, ok)
+	prNumber, ok := inputs["pull_request_number"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, true, prNumber["required"])
 	require.Contains(t, workflow.Jobs["finish"].If, "github.event.pull_request.merged")
 	require.Contains(t, workflow.Jobs["finish"].If, "startsWith(github.head_ref, 'release-')")
+	require.Contains(t, workflow.Jobs["finish"].If, "github.event_name == 'workflow_dispatch'")
+	require.Contains(t, workflow.Jobs["finish"].If, "refs/heads/main")
+	require.Contains(t, fmt.Sprint(workflow.Env["PR"]), "inputs.pull_request_number")
 }
 
 func keys(m map[string]any) []string {

@@ -33,6 +33,8 @@ candidate=$(printf 'candidate index' | sha256sum | cut -d' ' -f1)
 sed "s/$SIGNED/$candidate/" "$work/signed.yml" > "$work/candidate.yml"
 SIGNED=$candidate
 python3 scripts/check-action-digest.py "$work/candidate.yml" --release-branch release-v1.2.3
+python3 scripts/check-action-digest.py "$work/candidate.yml" --candidate
 # Even a signed digest must match the current candidate tag.
 SIGNED=$(printf '%064d' 1)
 if python3 scripts/check-action-digest.py "$work/signed.yml" --release-branch release-v1.2.3; then exit 1; fi
+if python3 scripts/check-action-digest.py "$work/signed.yml" --candidate; then exit 1; fi

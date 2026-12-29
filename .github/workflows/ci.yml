@@ -28,6 +28,7 @@ jobs:
       - run: python3 scripts/release-pin_test.py
       - run: bash scripts/release-publish_test.sh
       - run: bash scripts/finish-release_test.sh
+      - run: bash scripts/ci-action-digest_test.sh
       - run: bash scripts/release-feedback_test.sh
       - run: bash scripts/verify-checksums_test.sh
       - run: bash scripts/live-harness_test.sh
@@ -63,19 +64,7 @@ jobs:
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - env:
           RELEASE_BRANCH: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref || '' }}
-        run: |
-          if [[ "$RELEASE_BRANCH" == release-v* ]]; then
-            python3 scripts/check-action-digest.py --release-branch "$RELEASE_BRANCH"
-          elif [[ "$GITHUB_EVENT_NAME" == push ]] && ! git diff --quiet HEAD^1 HEAD -- action.yml; then
-            # The merged pin can reach main before the tag workflow signs the digest.
-            for attempt in {1..30}; do
-              python3 scripts/check-action-digest.py && exit 0
-              sleep 20
-            done
-            exit 1
-          else
-            python3 scripts/check-action-digest.py
-          fi
+        run: bash scripts/ci-action-digest.sh
 
   action-fixture:
     needs: action-digest
