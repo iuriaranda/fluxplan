@@ -29,6 +29,13 @@ version=${BASH_REMATCH[1]}
 head=$(jq -r .head.sha <<< "$pr")
 merge=$(jq -r .merge_commit_sha <<< "$pr")
 
+stage="workflow files matching current main"
+git fetch --no-tags origin main
+if [[ $(git rev-parse "$merge:.github/workflows") != $(git rev-parse "origin/main:.github/workflows") ]]; then
+  echo "The release cannot be published from $merge because .github/workflows differs from current main. GitHub refuses a tag created with the workflow token in that case. Prepare a new release candidate from current main." >&2
+  exit 1
+fi
+
 stage="posting the release start comment"
 TAG=$version bash scripts/release-feedback.sh started
 

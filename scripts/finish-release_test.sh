@@ -10,9 +10,10 @@ cd repo
 git init -q -b main
 git config user.email tester@example.org
 git config user.name Tester
-mkdir scripts
+mkdir -p scripts .github/workflows
 cp "$root"/scripts/{finish-release.sh,release-feedback.sh,release-pin.py,image-digest.sh} scripts
 cp "$root"/{action.yml,README.md} .
+printf 'name: CI\n' > .github/workflows/ci.yml
 git add .
 git commit -qm base
 export IMAGE=example/image PR=17 GITHUB_REPOSITORY=owner/project
@@ -242,3 +243,21 @@ fi
 test "$(git ls-remote origin "refs/heads/release-$version" | cut -f1)" = "$head"
 RELEASE_HEAD="$head" bash -eu -c "$cleanup"
 test -z "$(git ls-remote origin "refs/heads/release-$version")"
+
+# GitHub refuses a GITHUB_TOKEN tag push when workflow files differ from main.
+git switch -q main
+printf 'name: CI changed\n' > .github/workflows/ci.yml
+git commit -qam "change workflow files on main"
+git push -q origin main
+rm -f "$GITHUB_OUTPUT" "$GITHUB_OUTPUT.promotion" "$GITHUB_OUTPUT.dispatched" "$GITHUB_OUTPUT.cosign"
+: > "$GITHUB_OUTPUT"
+if bash scripts/finish-release.sh 2>"$tmp/finish.err"; then
+  echo "Expected finish-release to refuse a release whose workflow files differ from main" >&2
+  exit 1
+fi
+grep -Fx 'failed_check=workflow files matching current main' "$GITHUB_OUTPUT"
+grep -F 'cannot be published from' "$tmp/finish.err"
+grep -F 'Prepare a new release candidate from current main' "$tmp/finish.err"
+test ! -e "$GITHUB_OUTPUT.promotion"
+test ! -e "$GITHUB_OUTPUT.dispatched"
+test -z "$(git ls-remote origin "refs/tags/$version")"

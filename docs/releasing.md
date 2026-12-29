@@ -39,7 +39,32 @@ or not opened by `github-actions[bot]`. It also refuses to continue when the
 version tag already exists. Do not rerun a failed Finish release run from the
 original merge event; start a new workflow dispatch from `main` instead.
 
+GitHub refuses a tag created with `GITHUB_TOKEN` when `.github/workflows` on
+the release merge commit differs from current `main`. Finish release compares
+those trees before promoting the image or writing anything else. If they
+differ, it stops and a new release candidate must be prepared from current
+`main`.
+
 Until that version tag exists, CI on other pull requests and on `main` accepts
 the candidate workflow signature for the pinned digest, provided the digest
 matches `v0.3.0-rc.1`. After the tag exists, CI requires the **Release**
-workflow signature for `refs/tags/v0.3.0`.
+workflow signature for `refs/tags/v0.3.0`. An unpublished pin whose version
+will never be tagged keeps using that candidate check.
+
+## Recovering v0.6.0
+
+`v0.6.0` was merged as `bac27e4` and never tagged. After the Finish release
+fix is on `main`, that commit's workflow files differ from `main`, so
+`v0.6.0` cannot be published from `bac27e4`. Do not resume pull request 139
+and do not reuse `v0.6.0`: preparing `v0.6.0` again would replace
+`v0.6.0-rc.1` while `main` still pins the current digest, and CI would fail.
+
+1. From current `main`, run **Prepare release candidate** with version
+   `v0.6.1`.
+2. Approve the waiting pull request workflow runs, wait for CI and Live
+   integration, approve the release pull request head, and merge it.
+3. Finish release then publishes `v0.6.1` in the normal way.
+
+Until that release pull request merges, `main` keeps the unpublished
+`v0.6.0` pin. CI accepts the `v0.6.0-rc.1` candidate signature for that
+digest because `refs/tags/v0.6.0` does not exist.
