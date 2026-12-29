@@ -58,8 +58,8 @@ outputs:
     description: Reason for the live check status
 runs:
   using: docker
-  # renovate: datasource=docker currentValue=v0.6.0
-  image: docker://ghcr.io/iuriaranda/fluxplan@sha256:bef12950cbcece26b4508f5806738eaca6ef533d522b0c443499253b24e1f83e
+  # renovate: datasource=docker currentValue=v0.6.1
+  image: docker://ghcr.io/iuriaranda/fluxplan@sha256:a621009561ca53a095e057bf832291ab5e7362ec0bf3b85b142d27d6326c4dbd
   env:
     FLUXPLAN_PATH: ${{ inputs.path }}
     FLUXPLAN_BASE: ${{ inputs.base }}
