@@ -82,7 +82,7 @@ func TestPlaceholderReport(t *testing.T) {
 	require.Zero(t, code, outputs[0])
 	const note = "These inputs could not be read, so each key was rendered as \"placeholder\". Values behind a placeholder are not shown, and changes to them are not reported."
 	for _, markdown := range []string{outputs[0], outputs[2], outputs[3]} {
-		require.Contains(t, markdown, "Render check: passed\n\n### Placeholder inputs\n\n"+note+
+		require.Contains(t, markdown, "Render check: passed\n\n### Cluster\n\nSkipped: offline mode.\n\n### Placeholder inputs\n\n"+note+
 			"\n\n- Secret `flux-system/cluster-config` (1 key)\n\n### Validation")
 		require.Equal(t, 1, strings.Count(markdown, note))
 	}

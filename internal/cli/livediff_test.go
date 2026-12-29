@@ -463,7 +463,8 @@ func TestLiveDiffShowsCreatedAndChangedKustomizationObjects(t *testing.T) {
 	require.Equal(t, 1, run.changes.LiveDiff.Unchanged)
 
 	for _, want := range []string{
-		"Live diff against the cluster at `" + api.server.URL + "`",
+		"### Cluster\n\nConnected to the cluster at `" + api.server.URL + "` (Kubernetes v1.34.1) with read-only access.",
+		"The rendered diff compares those objects with the cluster.",
 		"**1 created / 2 changed / 0 deleted**",
 		"| 🟡 changed | Deployment | `fixture/web` | Kustomization flux-system/apps | spec.replicas |",
 		"| 🟢 created | ConfigMap | `fixture/added` | Kustomization flux-system/apps | added |",
@@ -472,8 +473,10 @@ func TestLiveDiffShowsCreatedAndChangedKustomizationObjects(t *testing.T) {
 		require.Contains(t, run.stdout, want)
 	}
 	require.NotContains(t, run.stdout, "· offline")
-	require.Contains(t, run.stdout, "The live diff is part of this report.")
-	require.NotContains(t, run.stdout, "The live diff, capacity and live rollout facts are not part of this release yet.")
+	require.NotContains(t, run.stdout, "### Live checks")
+	require.NotContains(t, run.stdout, "Live diff against the cluster at")
+	require.NotContains(t, run.stdout, "Live rollout facts are not part of this release yet.")
+	require.Less(t, strings.Index(run.stdout, "### Cluster"), strings.Index(run.stdout, "### Rendered diff"))
 }
 
 func withDefaults(obj object) object {
@@ -708,6 +711,7 @@ func TestLiveDeletionsComeFromTheFluxInventories(t *testing.T) {
 	require.True(t, run.changes.LiveDiff.DeletionsFromInventories)
 
 	require.Contains(t, run.stdout, "Deletions and Secret rows come from the Flux inventories.")
+	require.Less(t, strings.Index(run.stdout, "Deletions and Secret rows come from the Flux inventories."), strings.Index(run.stdout, "### Rendered diff"))
 	require.Contains(t, run.stdout, "RBAC objects deleted but not listed: 1. Admission policy objects deleted but not listed: 1.")
 	require.Contains(t, run.stdout, "**1 created / 0 changed / 4 deleted**")
 	require.Contains(t, run.stdout, "| 🔴 deleted | Secret | `fixture/old-secret` |")
@@ -850,6 +854,9 @@ func TestLiveDiffKeepsTheNoteAboutOmittedChecksumsAndChartMetadata(t *testing.T)
 	api := newFakeAPI(t, map[string]object{"configmaps/fixture/settings": stored(ldConfigMap("fixture", "settings", "head"), "4")})
 	run := runLive(t, api, owned(apps, ldConfigMap("fixture", "settings", "head")))
 	require.Contains(t, run.stdout, "Checksum annotations and Helm chart metadata are omitted.")
+	require.Contains(t, run.stdout, "Live objects are compared as the cluster would store them.")
+	require.Greater(t, strings.Index(run.stdout, "Checksum annotations and Helm chart metadata are omitted."), strings.Index(run.stdout, "### Rendered diff"))
+	require.NotContains(t, run.stdout[strings.Index(run.stdout, "### Rendered diff"):], "Live diff against the cluster at")
 }
 
 func TestLiveDiffSkipsWhatFluxDoesNotApply(t *testing.T) {

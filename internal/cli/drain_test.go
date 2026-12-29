@@ -57,7 +57,7 @@ func drainSection(t *testing.T, comment string) string {
 	start := strings.Index(comment, "### Drain safety")
 	require.GreaterOrEqual(t, start, 0, comment)
 	rest := comment[start:]
-	if end := strings.Index(rest, "### Live checks"); end >= 0 {
+	if end := strings.Index(rest, "### Capacity"); end >= 0 {
 		rest = rest[:end]
 	}
 	return rest

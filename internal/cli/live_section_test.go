@@ -17,7 +17,8 @@ func TestAutoFallbackSectionWithoutUsableKubeconfigNamesTheCause(t *testing.T) {
 	args := []string{"--mode", "auto", "--path", t.TempDir(), "--flate", fake.path, "--output-dir", dir, "--kubeconfig", filepath.Join(t.TempDir(), "missing")}
 	require.Zero(t, cli.Run(args, nil, &stdout, &stderr))
 	for _, report := range []string{stdout.String(), readFile(t, filepath.Join(dir, "comment.md")), readFile(t, filepath.Join(dir, "report-full.md"))} {
-		require.Contains(t, report, "### Live checks\n\nSkipped: no usable kubeconfig (the kubeconfig could not be loaded).")
+		require.Contains(t, report, "### Cluster\n\nSkipped: no usable kubeconfig (the kubeconfig could not be loaded).")
+		require.NotContains(t, report, "### Live checks")
 		require.NotContains(t, report, "Skipped: could not reach the cluster")
 	}
 }
@@ -35,9 +36,10 @@ func TestLiveChecksSectionAppearsOnceWhenExplicitLiveFails(t *testing.T) {
 			args := []string{"--mode", "live", "--path", t.TempDir(), "--flate", fake.path, "--output-dir", dir, "--kubeconfig", filepath.Join(t.TempDir(), "missing")}
 			require.Equal(t, 1, cli.Run(args, nil, &stdout, &stderr))
 			for _, report := range []string{stdout.String(), readFile(t, filepath.Join(dir, "comment.md")), readFile(t, filepath.Join(dir, "report-full.md"))} {
-				require.LessOrEqual(t, strings.Count(report, "### Live checks"), 1, "the Live checks section is duplicated:\n"+report)
+				require.LessOrEqual(t, strings.Count(report, "### Cluster"), 1, "the Cluster section is duplicated:\n"+report)
+				require.NotContains(t, report, "### Live checks")
 			}
-			require.Equal(t, 1, strings.Count(readFile(t, filepath.Join(dir, "comment.md")), "### Live checks"), "the comment must contain the Live checks section")
+			require.Equal(t, 1, strings.Count(readFile(t, filepath.Join(dir, "comment.md")), "### Cluster"), "the comment must contain the Cluster section")
 		})
 	}
 }

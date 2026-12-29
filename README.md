@@ -253,10 +253,18 @@ for `report-full.md` or `-o json` for `changes.json`. JSON output takes
 precedence when both options are set. When rendering fails, both Markdown
 reports show the failure and its reason near the top.
 
+The Markdown reports start with the render check, then a Cluster section.
+When the cluster answers, that section names the host, the Kubernetes version
+when it is known, and that access is read-only. It also says that the rendered
+diff compares those objects with the cluster, and where deletions and Secret
+rows come from. When the live check is skipped, failed, or offline, the same
+section says so. The Capacity section shows CPU and memory request bars in a
+code block, with the used percentage of allocatable capacity and the change.
+
 The comment budget counts UTF-8 bytes. fluxplan shortens individual diffs,
 then omits diff bodies or the Details section as needed. Validation findings
 are limited in the comment and may be shortened further to fit. Warnings and
-live checks are always included. When the posted summary is over the budget,
+the Cluster section are always included. When the posted summary is over the budget,
 the summary table in `comment.md` keeps the most rows that fit and ends with a
 "+N more in the full report" line. `report-full.md` and `changes.json` keep
 every row. Validation findings get room before table rows, so the table can
@@ -347,7 +355,7 @@ or enum value then fails, and a removed one passes, until the CRD is applied.
 If the CRDs cannot be listed, validation keeps the pinned catalogs and the
 report says why (`validation.clusterSchemas.unavailable`). A refusal (HTTP 401
 or 403) is a configuration problem, like a refused probe: `live-status` becomes
-`failed`, the report status becomes `partial`, and the live section shows the
+`failed`, the report status becomes `partial`, and the Cluster section shows the
 RBAC hint. Other failures leave `live-status` at `ok`. Offline mode and the
 auto-mode fallback validate as before.
 
@@ -420,8 +428,10 @@ provisioner and any CSIStorageCapacity that the driver reports for the class,
 on a Ready node's topology, holds the request. A class that reports no capacity
 is trusted. A resized claim needs a StorageClass that allows volume expansion.
 A claim that cannot be satisfied makes the verdict `no fit` and the reason names
-the claim. The report shows final usage and warns if the changed workloads do
-not fit. Offline runs mark capacity, including storage, as skipped.
+the claim. The Capacity section shows CPU and memory request bars, the used
+share of allocatable capacity, and the change with its share of capacity, and
+warns if the changed workloads do not fit. Offline runs mark capacity, including
+storage, as skipped.
 
 The live diff renders the head with flate, then sends each rendered object to
 the API server as a server-side dry-run apply with `force=true` and diffs the
@@ -552,7 +562,7 @@ server's scheme and host, including its port when present. When no usable kubeco
 comment budget. If the budget is smaller than the warning, the comment keeps
 the whole warning. The full report retains the complete render result.
 
-On HTTP 401 or 403, the live checks section reports the refusal and appends
+On HTTP 401 or 403, the Cluster section reports the refusal and appends
 the optional RBAC hint. The hint is flattened to one line and
 limited to 500 UTF-8 bytes. A refusal changes an otherwise successful report
 to `partial`. A refusal (401 or 403) or an `auto`-mode fallback leaves the exit code governed by the render and validation results. An explicit `--mode live` that cannot use or reach the cluster fails the run: exit code `1`, `live-status=failed`, `status` `failed` in `changes.json`, and a fixed `❌ **The live check failed:** …` banner first in both Markdown reports. Callers should fail their job when `live-status` is `fallback` or `failed`. A repository without cluster access from CI typically runs with `--mode offline`.

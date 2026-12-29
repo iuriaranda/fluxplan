@@ -38,7 +38,8 @@ func TestHugeDiffKeepsSummaryAndFullReport(t *testing.T) {
 		require.Contains(t, comment, "| ConfigMap | "+"`"+row+"`"+" |")
 	}
 	require.Contains(t, comment, "fixture finding")
-	require.Contains(t, comment, "### Live checks")
+	require.Contains(t, comment, "### Cluster")
+	require.NotContains(t, comment, "### Live checks")
 	require.True(t, strings.Contains(full, fullValue), "full report is missing the complete value")
 	require.NotContains(t, full, "_Diff truncated.")
 	require.Equal(t, full, stdout)

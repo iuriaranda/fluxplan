@@ -94,16 +94,57 @@ func TestCapacityPlacementAndReport(t *testing.T) {
 			c := projectCapacity(snapshot, []change{row})
 			require.Equal(t, tc.verdict, c.Verdict)
 			md := (report{Capacity: c}).capacityMarkdown()
-			require.Contains(t, md, "Final requests: CPU "+tc.cpu+" / 2, memory 512Mi / 2Gi.")
-			require.Contains(t, md, "Change: +"+tc.cpu+" CPU, +512Mi memory.")
+			require.Contains(t, md, "```\nCPU  [")
+			require.Contains(t, md, tc.cpu+" / 2000m")
+			require.Contains(t, md, "512Mi / 2048Mi")
+			require.Contains(t, md, "+"+tc.cpu)
+			require.Contains(t, md, "+512Mi")
+			require.NotContains(t, md, "Final requests:")
+			require.NotContains(t, md, "Disk")
 			if tc.verdict == "fit" {
 				require.Contains(t, md, "**fit**")
-				require.Contains(t, md, "CPU `███░░░░░░░`")
+				require.Contains(t, md, "CPU  [███░░░░░░░]")
 			} else {
 				require.Contains(t, md, "⚠️ no fit")
 			}
 		})
 	}
+}
+
+func TestCapacityMarkdownUsesAlignedBars(t *testing.T) {
+	c := &capacityReport{
+		Verdict: "fit",
+		Final:   amounts{CPU: resource.MustParse("2100m"), Memory: resource.MustParse("4Gi")},
+		Pool:    amounts{CPU: resource.MustParse("6500m"), Memory: resource.MustParse("5Gi")},
+		Change:  amounts{CPU: resource.MustParse("400m"), Memory: resource.MustParse("1Gi")},
+	}
+	md := (report{Capacity: c}).capacityMarkdown()
+	require.Contains(t, md, "**fit**")
+	require.Contains(t, md, "```\nCPU  [███░░░░░░░]  32%\n     2100m / 6500m (+400m, +6.2%)\nMem  [████████░░]  80%\n     4096Mi / 5120Mi (+1024Mi, +20.0%)\n```\n")
+	require.NotContains(t, md, "Final requests:")
+	require.NotContains(t, md, "Disk")
+}
+
+func TestCapacityMemoryLineUsesMebibytes(t *testing.T) {
+	c := &capacityReport{
+		Verdict: "fit",
+		Final:   amounts{CPU: resource.MustParse("2098m"), Memory: resource.MustParse("4207Mi")},
+		Pool:    amounts{CPU: resource.MustParse("6500m"), Memory: resource.MustParse("4742776Ki")},
+		Change:  amounts{CPU: resource.MustParse("400m"), Memory: resource.MustParse("704Mi")},
+	}
+	md := (report{Capacity: c}).capacityMarkdown()
+	require.Contains(t, md, "```\nCPU  [███░░░░░░░]  32%\n     2098m / 6500m (+400m, +6.2%)\nMem  [█████████░]  90%\n     4207Mi / 4632Mi (+704Mi, +15.2%)\n```\n")
+	memLine := ""
+	for _, line := range bytes.Split([]byte(md), []byte("\n")) {
+		if bytes.Contains(line, []byte("4207Mi")) {
+			memLine = string(line)
+			break
+		}
+	}
+	require.NotEmpty(t, memLine)
+	require.NotContains(t, memLine, "Ki")
+	require.NotContains(t, memLine, "Gi")
+	require.Regexp(t, `4207Mi / [0-9]+(\.[0-9])?Mi \(\+704Mi, \+15\.2%\)`, memLine)
 }
 
 func capacityNodeNamed(name string, labels map[string]string, cpu string) core.Node {

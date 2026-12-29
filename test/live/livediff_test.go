@@ -277,7 +277,9 @@ func TestLiveCapacityNoFitIsAWarning(t *testing.T) {
 	writeFile(t, path, text)
 	report := runFluxplan(t, head)
 	require.Contains(t, report.text, "⚠️ no fit")
-	require.Contains(t, report.text, "Final requests:")
+	require.Contains(t, report.text, "```\nCPU  [")
+	require.NotContains(t, report.text, "Final requests:")
+	require.NotContains(t, report.text, "### Live checks")
 	require.Equal(t, "ok", report.Status)
 }
 

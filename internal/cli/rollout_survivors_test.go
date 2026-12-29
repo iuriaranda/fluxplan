@@ -390,10 +390,10 @@ func TestRolloutCommentListsTheMostEntriesThatFitToTheByte(t *testing.T) {
 	diff := manyRollouts(60)
 	_, dir := runRollout(t, diff, flateResult{stdout: "[]"})
 	full := readFile(t, filepath.Join(dir, "report-full.md"))
-	rolloutAt, liveAt, detailsAt := strings.Index(full, "\n### Rollout impact"), strings.Index(full, "\n### Live checks"), strings.Index(full, "\n### Details")
+	rolloutAt, capacityAt, detailsAt := strings.Index(full, "\n### Rollout impact"), strings.Index(full, "\n### Capacity"), strings.Index(full, "\n### Details")
 	require.Positive(t, rolloutAt)
 	// Everything in the posted comment except the rollout section.
-	rest := rolloutAt + detailsAt - liveAt
+	rest := rolloutAt + detailsAt - capacityAt
 	const header = "\n### Rollout impact\n\n60 will roll\n\n"
 	const entry = "- 🔄 Deployment `apps/api-000` rolls (RollingUpdate, maxSurge 25%, maxUnavailable 25%)\n"
 	section := func(entries int) int {

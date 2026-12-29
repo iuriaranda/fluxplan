@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
@@ -521,11 +522,83 @@ func (r report) capacityMarkdown() string {
 		}
 		return strings.Repeat("█", n) + strings.Repeat("░", 10-n)
 	}
-	signed := func(q resource.Quantity) string {
+	signed := func(q resource.Quantity, text string) string {
 		if q.Sign() > 0 {
-			return "+" + q.String()
+			return "+" + text
 		}
-		return q.String()
+		return text
 	}
-	return fmt.Sprintf("%s**%s**\n\nCPU `%s` · Memory `%s`\n\nFinal requests: CPU %s / %s, memory %s / %s. Change: %s CPU, %s memory.\n%s", heading, verdict, bar(c.Final.CPU, c.Pool.CPU), bar(c.Final.Memory, c.Pool.Memory), c.Final.CPU.String(), c.Pool.CPU.String(), c.Final.Memory.String(), c.Pool.Memory.String(), signed(c.Change.CPU), signed(c.Change.Memory), c.Storage.markdown())
+	usedPercent := func(used, pool resource.Quantity) int {
+		if pool.Sign() <= 0 {
+			return 0
+		}
+		return int(100 * used.AsApproximateFloat64() / pool.AsApproximateFloat64())
+	}
+	changePercent := func(change, pool resource.Quantity) string {
+		if pool.Sign() <= 0 {
+			return "+0.0%"
+		}
+		pct := 100 * change.AsApproximateFloat64() / pool.AsApproximateFloat64()
+		return fmt.Sprintf("%+.1f%%", pct)
+	}
+	line := func(label, final, pool, change string, used, total, delta resource.Quantity) string {
+		return fmt.Sprintf("%s  [%s] %3d%%\n     %s / %s (%s, %s)",
+			label, bar(used, total), usedPercent(used, total), final, pool, signed(delta, change), changePercent(delta, total))
+	}
+	cpuFinal, cpuPool, cpuChange := formatCPUMilli(c.Final.CPU), formatCPUMilli(c.Pool.CPU), formatCPUMilli(c.Change.CPU)
+	memFinal, memPool, memChange := formatMemoryMi(c.Final.Memory, c.Pool.Memory, c.Change.Memory)
+	return fmt.Sprintf("%s**%s**\n\n```\n%s\n%s\n```\n%s", heading, verdict,
+		line("CPU", cpuFinal, cpuPool, cpuChange, c.Final.CPU, c.Pool.CPU, c.Change.CPU),
+		line("Mem", memFinal, memPool, memChange, c.Final.Memory, c.Pool.Memory, c.Change.Memory),
+		c.Storage.markdown())
+}
+
+func formatCPUMilli(q resource.Quantity) string {
+	return fmt.Sprintf("%dm", int64(math.Round(q.AsApproximateFloat64()*1000)))
+}
+
+func formatMemoryMi(used, pool, change resource.Quantity) (string, string, string) {
+	values := []float64{memoryMebibytes(used), memoryMebibytes(pool), memoryMebibytes(change)}
+	decimals := 0
+	if memoryRoundingHidesDifference(values) {
+		decimals = 1
+	}
+	return formatMi(values[0], decimals), formatMi(values[1], decimals), formatMi(values[2], decimals)
+}
+
+func memoryMebibytes(q resource.Quantity) float64 {
+	return q.AsApproximateFloat64() / (1024 * 1024)
+}
+
+func formatMi(v float64, decimals int) string {
+	if decimals == 0 {
+		return fmt.Sprintf("%.0fMi", math.Round(v))
+	}
+	scale := math.Pow10(decimals)
+	return fmt.Sprintf("%.*fMi", decimals, math.Round(v*scale)/scale)
+}
+
+func memoryRoundingHidesDifference(values []float64) bool {
+	rounded := make([]float64, len(values))
+	for i, v := range values {
+		rounded[i] = math.Round(v)
+		if math.Abs(v) > 1e-9 && rounded[i] == 0 {
+			return true
+		}
+	}
+	for i := 0; i < len(values); i++ {
+		for j := i + 1; j < len(values); j++ {
+			if math.Abs(values[i]-values[j]) > 1e-9 && rounded[i] == rounded[j] {
+				return true
+			}
+		}
+	}
+	if len(values) >= 2 {
+		used, pool := values[0], values[1]
+		roundedUsed, roundedPool := rounded[0], rounded[1]
+		if (used > pool) != (roundedUsed > roundedPool) || (used < pool) != (roundedUsed < roundedPool) {
+			return true
+		}
+	}
+	return false
 }
