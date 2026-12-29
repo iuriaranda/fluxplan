@@ -11,7 +11,7 @@ cat > gh <<'STUB'
 set -eu
 case "$*" in
   "api --paginate repos/owner/project/commits/abc123/pulls")
-    echo '[{"number":17,"merged_at":"today","base":{"ref":"main"},"head":{"ref":"release-v1.2.3","repo":{"full_name":"owner/project"}},"merge_commit_sha":"abc123"}]' ;;
+    echo '[{"user":{"login":"github-actions[bot]"},"number":17,"merged_at":"today","base":{"ref":"main"},"head":{"sha":"123abc","ref":"release-v1.2.3","repo":{"full_name":"owner/project"}},"merge_commit_sha":"abc123"}]' ;;
   "api --paginate repos/owner/project/issues/17/comments")
     if [[ -f body ]]; then
       jq -n --rawfile body body '[{id:42,user:{login:"github-actions[bot]"},body:$body}]'
@@ -30,8 +30,8 @@ esac
 STUB
 chmod +x gh
 unset PR
-bash "$script" published 2> log
-grep -q 'comment not found' log
+bash "$script" failed "repository checkout"
+grep -q "failed during repository checkout" body
 PR=17 bash "$script" started
 grep -q 'started' body
 PR=17 bash "$script" failed 'image promotion'
@@ -41,8 +41,12 @@ bash "$script" failed 'sign-image'
 grep -q 'failed during sign-image' body
 digest=sha256:$(printf '%064d' 0)
 echo "  image: docker://ghcr.io/owner/project@$digest" > action.yml
-bash "$script" published
-test "$(cat calls)" = $'POST\nPATCH\nPATCH\nPATCH\nPATCH'
+GITHUB_OUTPUT=outputs bash "$script" published
+grep -Fxq "release_head=123abc" outputs
+test "$(cat calls)" = $'POST\nPATCH\nPATCH\nPATCH\nPATCH\nPATCH'
 grep -Fq "[v1.2.3](https://github.com/owner/project/releases/tag/v1.2.3)" body
 grep -Fq "ghcr.io/owner/project@$digest" body
 grep -Fq "$GITHUB_SHA" body
+bash "$script" published "Release branch cleanup did not complete."
+grep -Fq "Published [$TAG]" body
+grep -Fq "Release branch cleanup did not complete." body

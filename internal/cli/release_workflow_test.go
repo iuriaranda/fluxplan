@@ -49,6 +49,23 @@ func TestReleaseWorkflowRunsOnlyOnVersionTags(t *testing.T) {
 	require.True(t, strings.Contains(string(data), "scripts/release-build.sh"))
 }
 
+func TestFinishReleaseRunsOnMerge(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "finish-release.yml"))
+	require.NoError(t, err)
+	var workflow struct {
+		On   map[string]map[string][]string `yaml:"on"`
+		Jobs map[string]struct {
+			If string `yaml:"if"`
+		} `yaml:"jobs"`
+	}
+	require.NoError(t, yaml.Unmarshal(data, &workflow))
+	require.Equal(t, map[string]map[string][]string{
+		"pull_request": {"branches": {"main"}, "types": {"closed"}},
+	}, workflow.On)
+	require.Contains(t, workflow.Jobs["finish"].If, "github.event.pull_request.merged")
+	require.Contains(t, workflow.Jobs["finish"].If, "startsWith(github.head_ref, 'release-')")
+}
+
 func keys(m map[string]any) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {

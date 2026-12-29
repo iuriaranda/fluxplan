@@ -1,18 +1,23 @@
 name: Finish release
 
 on:
-  issue_comment:
-    types: [created]
+  pull_request:
+    branches: [main]
+    types: [closed]
 
 permissions:
   contents: read
 
 concurrency:
-  group: finish-release-${{ github.event.issue.number }}
+  group: finish-release-${{ github.event.pull_request.number }}
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  PR: ${{ github.event.pull_request.number }}
 
 jobs:
   finish:
-    if: github.event.issue.pull_request && github.event.comment.author_association == 'OWNER' && github.event.comment.body == '/release'
+    if: github.event.pull_request.merged && startsWith(github.head_ref, 'release-')
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -20,18 +25,40 @@ jobs:
       actions: write
       pull-requests: write
       packages: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      PR: ${{ github.event.issue.number }}
-      IMAGE: ghcr.io/iuriaranda/fluxplan
+    outputs:
+      failed_check: >-
+        ${{ steps.finish.outputs.failed_check ||
+            (steps.checkout.outcome == 'failure' && 'repository checkout') ||
+            (steps.cosign.outcome == 'failure' && 'signature verifier installation') ||
+            (steps.login.outcome == 'failure' && 'registry login') || 'finish job setup' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        id: cosign
+      - id: login
+        run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - id: finish
+        env:
+          IMAGE: ghcr.io/iuriaranda/fluxplan
+        run: bash scripts/finish-release.sh
+
+  report-failure:
+    needs: finish
+    if: failure()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
-      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+          ref: main
+          persist-credentials: false
       - env:
-          REGISTRY_TOKEN: ${{ github.token }}
-        run: |
-          jq -e '.comment.body == "/release" and .comment.author_association == "OWNER"' "$GITHUB_EVENT_PATH"
-          echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          bash scripts/finish-release.sh
+          BRANCH: ${{ github.head_ref }}
+          FAILED_CHECK: ${{ needs.finish.outputs.failed_check }}
+        run: TAG=${BRANCH#release-} bash scripts/release-feedback.sh failed "${FAILED_CHECK:-finish job setup}"

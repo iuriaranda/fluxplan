@@ -27,6 +27,7 @@ jobs:
       - run: bash scripts/check-tag-on-main_test.sh
       - run: python3 scripts/release-pin_test.py
       - run: bash scripts/release-publish_test.sh
+      - run: bash scripts/finish-release_test.sh
       - run: bash scripts/release-feedback_test.sh
       - run: bash scripts/verify-checksums_test.sh
       - run: bash scripts/live-harness_test.sh
@@ -57,6 +58,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
       - run: bash scripts/check-action-digest_test.sh
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - env:
@@ -64,8 +66,8 @@ jobs:
         run: |
           if [[ "$RELEASE_BRANCH" == release-v* ]]; then
             python3 scripts/check-action-digest.py --release-branch "$RELEASE_BRANCH"
-          elif [[ "$GITHUB_EVENT_NAME" == push && "$(git log -1 --format=%s)" == "chore(release): v"* ]]; then
-            # The squash push can arrive before the tag workflow signs the digest.
+          elif [[ "$GITHUB_EVENT_NAME" == push ]] && ! git diff --quiet HEAD^1 HEAD -- action.yml; then
+            # The merged pin can reach main before the tag workflow signs the digest.
             for attempt in {1..30}; do
               python3 scripts/check-action-digest.py && exit 0
               sleep 20
