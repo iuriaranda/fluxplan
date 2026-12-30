@@ -13,6 +13,15 @@ echo archive > "$tmp/work/dist/fluxplan_v1.2.3_linux_amd64.tar.gz"
 echo sums > "$tmp/work/dist/checksums.txt"
 cat > "$tmp/bin/gh" <<'STUB'
 #!/usr/bin/env bash
+if [[ "$1 $2" == "release view" ]]; then
+  case ${RELEASE:-missing} in
+    missing) echo "release not found" >&2; exit 1 ;;
+    error) echo "HTTP 502: Bad Gateway" >&2; exit 1 ;;
+    draft) echo true ;;
+    published) echo false ;;
+  esac
+  exit 0
+fi
 printf '%s\n' "$@" > "$GH_STUB_ARGS"
 pwd > "$GH_STUB_PWD"
 STUB
@@ -48,3 +57,18 @@ pass "a numeric pre-release tag passes --prerelease"
 run v1.2.3
 has_assets || { cat "$tmp/args"; fail "the archives and checksums.txt in dist must be passed to gh"; }
 pass "the files in dist are passed to gh"
+
+RELEASE=published run v1.2.3
+[ "$(sed -n '1,3p' "$tmp/args")" = $'release\nupload\nv1.2.3' ] || fail "an existing release must receive the assets"
+has_assets || fail "the files in dist must be uploaded"
+grep -qx -- '--clobber' "$tmp/args" || fail "a rerun must replace the assets"
+in_dist || fail "the assets must be uploaded from dist"
+pass "an existing release gets the assets, and no second release is created"
+
+for state in draft error; do
+  if RELEASE=$state run v1.2.3; then
+    fail "release-publish must fail when the release lookup returns: $state"
+  fi
+  [ ! -e "$tmp/args" ] || fail "nothing may be written when the release lookup returns: $state"
+done
+pass "a draft release or a failed lookup stops before any write"
