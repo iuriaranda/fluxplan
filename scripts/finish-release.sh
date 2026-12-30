@@ -12,6 +12,14 @@ report_failure() {
 }
 trap report_failure EXIT
 
+# The commit the version tag points to, or nothing when the tag does not exist.
+tag_commit() {
+  local refs
+  # The peeled ref of an annotated tag is listed last.
+  refs=$(git ls-remote origin "refs/tags/$version" "refs/tags/$version^{}") || return
+  tail -n1 <<< "$refs" | cut -f1
+}
+
 if [[ ${GITHUB_EVENT_NAME:-} == workflow_dispatch ]]; then
   test "${GITHUB_REF:-}" = refs/heads/main
   [[ ${PR:-} =~ ^[1-9][0-9]*$ ]]
@@ -32,7 +40,12 @@ merge=$(jq -r .merge_commit_sha <<< "$pr")
 stage="workflow files matching current main"
 git fetch --no-tags origin main
 if [[ $(git rev-parse "$merge:.github/workflows") != $(git rev-parse "origin/main:.github/workflows") ]]; then
-  echo "The release cannot be published from $merge because .github/workflows differs from current main. GitHub refuses a tag created with the workflow token in that case. Prepare a new release candidate from current main." >&2
+  tagged=$(tag_commit)
+  if [[ $tagged == "$merge" ]]; then
+    echo "Finish release cannot continue from $merge because .github/workflows differs from current main. The tag $version already exists there, so run Release on it: gh workflow run release.yml --ref refs/tags/$version" >&2
+  else
+    echo "The release cannot be published from $merge because .github/workflows differs from current main. GitHub refuses a tag created with the workflow token in that case. Prepare a new release candidate from current main." >&2
+  fi
   exit 1
 fi
 
@@ -66,9 +79,28 @@ for workflow in ci.yml live.yml; do
     "[.workflow_runs[] | select(.event == \"pull_request\" and .head_sha == \"$head\" and .head_branch == \"$branch\")] | first | select(.status == \"completed\") | .conclusion")
   test "$state" = success
 done
-stage="version tag availability"
-existing=$(git ls-remote origin "refs/tags/$version")
-test -z "$existing"
+stage="existing version tag and release"
+tagged=$(tag_commit)
+if [[ -n $tagged && $tagged != "$merge" ]]; then
+  echo "The tag $version already exists at $tagged, not at the release merge commit $merge." >&2
+  exit 1
+fi
+release_exists=false
+lookup_error=$(mktemp)
+if draft=$(gh release view "$version" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>"$lookup_error"); then
+  if [[ $draft != false ]]; then
+    echo "A draft release for $version already exists. Delete it, then run Finish release again." >&2
+    exit 1
+  fi
+  if [[ -z $tagged ]]; then
+    echo "A release for $version exists without its tag." >&2
+    exit 1
+  fi
+  release_exists=true
+elif [[ $(<"$lookup_error") != "release not found" ]]; then
+  cat "$lookup_error" >&2
+  exit 1
+fi
 stage="release-candidate image digest"
 test "$(bash scripts/image-digest.sh "$IMAGE:$version-rc.1")" = "$digest"
 stage="release-candidate image signature"
@@ -93,7 +125,17 @@ stage="image promotion"
 docker buildx imagetools create --tag "$IMAGE:$version" "$IMAGE@$digest"
 stage="promoted image digest verification"
 test "$(bash scripts/image-digest.sh "$IMAGE:$version")" = "$digest"
-stage="version tagging"
-git push --force-with-lease="refs/tags/$version:" origin "$merge:refs/tags/$version"
+stage="GitHub release creation"
+if [[ $release_exists == false ]]; then
+  # Creates the tag at the merge commit too. Release attaches the assets later.
+  gh release create "$version" --repo "$GITHUB_REPOSITORY" --target "$merge" \
+    --title "$version" --generate-notes
+fi
+stage="version tag verification"
+test "$(tag_commit)" = "$merge"
+# A tag created with the workflow token does not trigger a push workflow.
 stage="release workflow dispatch"
-gh workflow run release.yml --ref "refs/tags/$version"
+if ! gh workflow run release.yml --ref "refs/tags/$version"; then
+  echo "The release $version exists, but Release did not start. Run Finish release again for pull request $PR, or run: gh workflow run release.yml --ref refs/tags/$version" >&2
+  exit 1
+fi

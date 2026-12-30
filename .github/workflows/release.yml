@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+# Two runs for one tag must not upload its assets at the same time.
+concurrency:
+  group: release-${{ github.ref }}
+
 jobs:
   build:
     if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
@@ -93,7 +97,7 @@ jobs:
   publish:
     needs: [build, check-main, sign-image, attest]
     outputs:
-      release_created: ${{ steps.create.outcome == 'success' }}
+      assets_published: ${{ steps.assets.outcome == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -109,8 +113,8 @@ jobs:
           path: dist
       - name: Verify the checksums
         run: bash src/scripts/verify-checksums.sh
-      - name: Create the GitHub release
-        id: create
+      - name: Attach the assets to the GitHub release
+        id: assets
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -149,16 +153,16 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.publish.outputs.release_created == 'true' && github.sha || 'main' }}
+          ref: ${{ needs.publish.outputs.assets_published == 'true' && github.sha || 'main' }}
           persist-credentials: false
       - name: Report failed release stages
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-          RELEASE_CREATED: ${{ needs.publish.outputs.release_created }}
+          ASSETS_PUBLISHED: ${{ needs.publish.outputs.assets_published }}
           RESULTS: ${{ toJSON(needs) }}
         run: |
-          if [[ "$RELEASE_CREATED" == true ]]; then
+          if [[ "$ASSETS_PUBLISHED" == true ]]; then
             bash scripts/release-feedback.sh published "Release branch cleanup did not complete. See the [workflow run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."
             exit 0
           fi
